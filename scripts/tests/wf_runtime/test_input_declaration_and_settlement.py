@@ -359,7 +359,7 @@ class NextForRunTest(unittest.TestCase):
                                           "cursor_task_record_pending": True},
                                          {"status": "archived", "phase": "finish"})
         self.assertIn("archive", text)
-        self.assertIn("不要用 run terminate", text)
+        self.assertIn("不要用 `run terminate --run r1`", text)
 
     def test_settled_cursor_task_falls_through_to_advance(self):
         text = protocol_mod.next_for_run({"id": "r1", "terminal": None,

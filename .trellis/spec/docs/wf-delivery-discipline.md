@@ -1918,14 +1918,40 @@ for run, path in runs_mod.iter_runs(root):
 - **拒绝路径不得写索引**：比对必须发生在**任何 `git add` 之前**——`git add` 之后的拒绝只能用 `git reset`
   撤销，而它把该路径的索引恢复成 HEAD，会连开发者已暂存的部分改动一起清掉（实测丢暂存：`index=v2` → `index=v1`）。
   摘要取在 `archive_precheck` 之前，是为了让"预检 → 状态快照 → 提交"整段窗口都被同一次核对覆盖。
-- **提交失败要按快照恢复索引**：`git add` 已在提交失败（hook/签名/身份）前改过索引时，按**提交前快照**
-  逐路径恢复（`update-index --index-info` 写回原 blob、`--force-remove` 移出新增项），否则用户的分块暂存
-  被换成整份工作树内容（实测）。
-- **最后几毫秒的窗口如实声明并断言**：`git commit` 与提交前核对之间仍可被并发改写；这一档由提交后的提交树
-  blob 比对报 `WF_PERSISTENCE_FAILED`（带提交号，记录不进终态），并有专门用例把这条边界钉住——
-  不伪造"提交前已原子拦住"。
+- **索引同步失败时的 post-commit 缺口（2027-01-02）**：CAS 成功但真实索引同步失败（锁忙/窗口内被改动）时，
+  待办项记 `post_commit`（commit + hooks_path），facts 报 `post_commit_pending=true`；重入修复索引后由修复流程
+  补跑一次真实 `post-commit` 并清掉标记（同一提交只补一次），不重复提交、不覆盖用户独立暂存。
+  **补跑前核实 hook 看得到该提交**：修复时 HEAD 已前移到别的提交（并行对象又落了提交）就不补跑——hook 在真实
+  工作树/索引上运行，补跑只会让它处理错误的提交；结果在 `post_commit_hooks` 里报 `started=false`/`skipped=true`/
+  `reason=head_moved` 并给人工出口，归档与结案结果把它投影成事实并在 `next` 附出口；**记录段续做**（归档/放弃的
+  已归档分支）同样消费这条事实，不得静默丢掉；实例侧同样如此——`run finish`/`run terminate` 的成功回执保留
+  本轮子记录恢复（`children_recovery`）及其 hook 处置，结案重入的完成判定也必须看见该对象未收口的索引待办
+  （不得由 `terminal_complete_result` 直接报完成把待办绕过）。
+- **父子记录同时未闭合**：`_record_group_incomplete_error` 按 `outcome["persisted"]` 写回执
+  （`parent_record_persisted`），`reason` 同样不得写成 `run record committed`，`next`/`exits` 同时给父记录缺口与
+  子记录续做两组动作，不得说"实例记录已入库"。
+- **子记录是否闭合取提交后事实（2027-01-02 A2）**：首次 `run terminate` 与续做一样读提交后的
+  `instance_settlement`（不用提交前收集的 `children` 快照）——父记录提交期间真实 `post-commit` 可以改写已归档
+  子任务的记录，旧快照会把有缺口的实例报成 `WF_OK`。
+- **结案提交失败回执按发布状态分档（2027-01-02 A2）**：提交器把未发布的候选号放 `candidate_commit`（`commit`
+  为 null、`head_untouched=true`）；`_persist_failure` 只在提交真的落地时判 `proven_violation`，候选被拒/未发布/
+  索引待恢复各自给出口，不得把候选说成"提交仍在分支上"；回执保留 `persisted=false` 与 `missing_records`。
+- **提交在独立临时索引里执行，失败不动真实索引**：`git add`/`git commit` 都只写临时索引（`GIT_INDEX_FILE`），
+  提交失败时直接丢弃临时索引即可，真实索引保持原样（不再需要"按提交前快照恢复索引"——那是真实索引被
+  `git add` 改过时的旧做法，与现行独立索引规则冲突）。提交成功后只把「提交前无用户独立暂存、且提交窗口内
+  真实索引条目未变」的本次提交路径原子同步到新 HEAD，用户独立暂存与提交窗口内新增的暂存原样保留。
+- **候选提交树核验通过后真实分支才前移（2027-01-01 A1）**：`git commit` 在**临时 Git 目录**里生成候选提交
+  （独立临时索引、父提交固定为 base、真实 hook 原样执行），目标分支在构造候选前固定（窗口内切分支拒绝
+  发布，不把候选发到别的分支）；真实分支引用只在主进程按候选提交树核完「授权路径集合 + `mode:blob`
+  内容身份」之后才以 base 为条件 CAS 前移——改动路径按候选树 vs base 树的条目差集严格核对（NUL 分隔、
+  保留含空白/非 UTF-8 的原始路径、读取失败即拒绝），不依赖 `git show`/diff 配置；核验通过后**先同步真实
+  索引、再执行真实 `post-commit`**（与原生 `git commit` 同口径：hook 看到的是与新 HEAD 一致的索引视图）。`pre-commit` 在提交内部改写并重新暂存文件时，核验失败即报
+  `WF_PERSISTENCE_FAILED`/`WF_COMMIT_NOT_AUTHORIZED`（`changed`/`extra` + `candidate_commit`），
+  **真实 HEAD 不变**（`head_untouched=true`、`head_moved=false`、`rolled_back=false`）、候选提交未被引用
+  并丢弃、**工作树保留 hook 的改写、用户索引不恢复**；带改写型 pre-commit 的仓库不得产生坏提交。
+  重入按固定预期内容重新核对：内容未恢复时继续拒绝，恢复原字节（或修好 hook）后同一决定可完成。
 - 逐路径的**提交后**差异（工作树/索引任一面）用 `git status --porcelain` 报告（过滤器感知），不判持久化失败。
-- **提交后差异只作事实**：提交已经落地时，工作树里又出现的改动（hook 改写、并行会话）是
+- **提交后差异只作事实**：提交已经落地时，工作树里又出现的改动（`post-commit` hook 改写、并行会话）是
   `post_commit_edits` 事实；持久化只按**实际提交路径**判（`changes_persisted_fact(..., commit_result)`），
   不得用 `uncommitted_paths` 命中即报 `WF_PERSISTENCE_FAILED`。`_archive_state` 差异只有在
   "只差交付内容摘要、且确有提交后编辑"时才走快速通道（`_content_only_delta`），其余仍回退
@@ -1958,7 +1984,28 @@ for run, path in runs_mod.iter_runs(root):
   矩阵行 → 机制稿 §0.1 输入摘要，四处同批；只删 §8.2 行会让 `validate-wf-design.py` 报"二值场景悬空"。
   代码注释里的退役命令（如 `writer release`）同样是"当前指引"，要改成现存的出口形态。
 
-**Validation**：`test_archive_commit_consistency.py`（提交前拒绝/提交后事实/幂等摘要）、
+**同批修正的其余不变量（2027-01-01）**：
+- **run 结案成功信号（A2）**：`run finish`（首次与 `persist_pending` 重入）只有 `persisted=true` 且无子记录
+  缺口、无违规时才返回 `WF_OK`；`persisted=false` 按既有缺口码返回（`WF_PERSISTENCE_FAILED` /
+  `WF_COMMIT_NOT_AUTHORIZED` / `WF_ACTION_INCOMPLETE` / `WF_HISTORY_UNRESOLVED`），tier/退出码非 pass/非 0，
+  facts 保留 `persisted`、`missing_records`、`children` 与可执行 `next`/`exits`；不重复提交、不覆盖用户索引。
+- **有效基线/配置偏离（A3）**：保护方向不变（普通任务一律阻断），出口必须可执行：误改恢复已批准字节
+  （只恢复被改动的文件到 `facts.approved` 摘要对应的字节，不取索引内容）；保留修改走
+  `task-new --kind bootstrap --title <标题>` → 写 PRD 把两份文件写进 `touch_paths` →
+  `task-approve --task <id> --decision <文件>` → `task-start --task <id>` →
+  `baseline-apply --task <id> --files .wf/baseline.md,.wf/project-config.json --preview --out <草稿>` →
+  人批准 → `baseline-apply --task <id> --files ... --decision <文件>`。`status --task`/`--short`/无对象
+  `status`/`ready` 消费同一解析结果，`next` 指向恢复路线，不推荐必被拒的 `task-approve`/`task-check`/`task-new`。
+- **next/exits 可执行（A4）**：命令型文案带 `--task <id>`/`--run <id>` 或写成步骤名，不保留缺参数的命令；
+  `prepare_next_text` 接收 `task_id` 与 `manual_deferred`，人工验收项待办时指向决定草稿/决定入口（
+  `--decision-draft` → `--decision ... --finalize`），不说"可直接定稿"。用
+  `cli.require_explicit_task`/`cli.validate_usage` 从 next/exits 提取命令校验（`test_next_commands_executable.py`）。
+- **返工暂停提示（A5）**：`task-rework` 的提示按最终 `task.paused` 事实生成（本次刚暂停 / 原本已暂停 /
+  未暂停），不得把已暂停说成未暂停。
+- **动作步骤唯一形状（D1）**：`action.steps` 只接受 `{"id","state"}` 对象列表（`pending`/`done`）；字符串步骤
+  旧写法删除，读取侧按当前 schema 报 `WF_RECORD_INVALID`（`test_action_steps_shape.py`）。
+
+**Validation**：`test_archive_commit_consistency.py`（提交前拒绝/候选树核验/幂等摘要）、
 `test_archive_delivery_evidence.py`（逐路径归属证据）、`test_stop_explicit_object.py`（只读入口不猜对象）、
 `test_repair_scope.py`（三条件 + C3 事实）、`test_dogfood_round2_mechanization.py` /
 `test_dogfood_round3.py`（repo_rules 路径级覆盖、delete 内容绑定）、

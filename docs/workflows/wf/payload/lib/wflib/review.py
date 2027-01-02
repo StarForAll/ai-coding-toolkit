@@ -274,7 +274,7 @@ def report_protocol_problems(payload):
         return [{
             "reason": "unsupported protocol: only wf-review-min-v1 is accepted",
             "protocol": payload.get("protocol"),
-            "exits": ["用当前 `review-context` 重新生成最小骨架后重写报告"]}]
+            "exits": ["用当前 review-context 重新生成最小骨架后重写报告"]}]
     retired = sorted(name for name in
                      ("materials", "excluded-scope", "scope-exceptions", "material-gaps")
                      if name in payload)
@@ -282,7 +282,7 @@ def report_protocol_problems(payload):
         problem = {
             "reason": f"report field(s) {', '.join(retired)} retired and not supported",
             "fields": retired,
-            "exits": ["用当前 `review-context` 重新生成最小骨架后重写报告，"
+            "exits": ["用当前 review-context 重新生成最小骨架后重写报告，"
                       "不要带已退役字段"]}
         if len(retired) == 1:
             problem["field"] = retired[0]
@@ -531,8 +531,10 @@ def default_review_round(task):
         "latest_round": latest,
         "undecided_rounds": undecided,
         "superseded_undecided": superseded,
-        "exits": ["要新一轮请 review-launch（改结论也在新轮）",
-                  "旧轮只可显式查看：`review-status --round <n>`；已完成的报告仍可 `review-import` 留档"],
+        "exits": [f"要新一轮请 `review-launch --task {(task or {}).get('id')}`（改结论也在新轮）",
+                  "旧轮只可显式查看：`review-status --task "
+                  f"{(task or {}).get('id')} --round <n>`；已完成的报告仍可 "
+                  f"`review-import --task {(task or {}).get('id')}` 留档"],
     })
 
 
@@ -1133,7 +1135,8 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
     if declared_protocol != MINIMAL_MAIN:
         return None, [{"reason": "main review protocol is missing or unsupported",
                        "protocol": declared_protocol, "expected": MINIMAL_MAIN,
-                       "exits": ["用 `review-decide --main-review-draft <file>` 重新生成当前协议骨架"]}], []
+                       "exits": [f"用 `review-decide --task {task_id} --main-review-draft <file>` "
+                                 "重新生成当前协议骨架"]}], []
     if payload.get("protocol") == MINIMAL_MAIN:
         slots = [str(entry.get("slot")) for entry in imported if entry.get("slot")]
         payload = dict(payload)
@@ -1306,7 +1309,8 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
                 if not refs:
                     semantic.append({"reason": "主会话判 fail 必须指回具体 finding；先修复重查或交人裁决",
                                      "axis": axis, "exits": [
-                                         "修复后重跑 task-check，再 review-decide",
+                                         f"修复后重跑 `task-check --task {task_id}`，再 "
+                                         f"`review-decide --task {task_id} --round {int(round_no)}`",
                                          "无法修复时登记 judgment（kind=缺口/未核实, outcome=escalated）交人，任务暂停或异常归档；不要伪造 reviewer finding",
                                          "未覆盖轴只作事实，不阻断判定；确需停止审查时由人签发不可用豁免"]})
                 for ref in refs:
@@ -3499,7 +3503,7 @@ def evidence_identity_problem(previous, incoming_digest, *, allow_revision=False
         registered = previous.get("report_digest")
         if not registered:
             return {"reason": "import record lacks report_digest (current schema requires it)",
-                    "exits": ["旧记录不补登记：开新一轮 `review-launch` 重新发起审查"]}
+                    "exits": ["旧记录不补登记：开新一轮 review-launch 重新发起审查"]}
         if registered != incoming_digest:
             if allow_revision:
                 return None
@@ -3520,11 +3524,15 @@ def import_next_text(task, round_no):
     - 其余：去生成主会话复核并判定。
     """
     reviews = (task or {}).get("reviews") or {}
+    task_id = (task or {}).get("id")
+    task_arg = f"--task {task_id} " if task_id else "--task <id> "
+    launch_cmd = f"`review-launch {task_arg}--quote <人确认原话> --source <human:来源>`"
+    decide_cmd = f"`review-decide {task_arg}--round {int(round_no)}"
     launches = [item for item in reviews.get("launches") or [] if isinstance(item, dict)]
     latest = max((int(item.get("round") or 0) for item in launches), default=None)
     if latest is not None and int(round_no) != int(latest):
         return (f"第 {int(round_no)} 轮已被第 {int(latest)} 轮取代：报告已留档，"
-                f"**不参与判定**（结论只属于最新轮）；要纳入结论请 `review-launch` 发起新一轮")
+                f"**不参与判定**（结论只属于最新轮）；要纳入结论请 {launch_cmd} 发起新一轮")
     frozen = frozen_evidence_for(task, round_no)
     late = []
     if latest_decision(task, round_no) is not None and frozen is not None:
@@ -3533,12 +3541,13 @@ def import_next_text(task, round_no):
         late = sorted(set(_evidence_image(imported)) - set(frozen["slots"]))
     if late:
         return (f"第 {int(round_no)} 轮已判定：本报告已留档（{', '.join(late)}），"
-                f"**不并入该轮结论**（证据集合已固定）。要纳入了结论请 `review-launch` 发起新一轮；"
+                f"**不并入该轮结论**（证据集合已固定）。要纳入了结论请 {launch_cmd} 发起新一轮；"
                 f"开新一轮之前不要重复 review-decide（会被拒）")
-    return (f"第 {int(round_no)} 轮报告已齐：用 `review-decide --round {int(round_no)} "
-            "--main-review-draft <文件>` 生成复核骨架（**必须给输出路径**，回显 `facts.path` 即落点），"
+    return (f"第 {int(round_no)} 轮报告已齐：用 {decide_cmd} --main-review-draft <文件>` "
+            "生成复核骨架（**必须给输出路径**，回显 `facts.path` 即落点），"
             "按最小复核填写 verdict、可选 main_findings 与 blocking 核实，"
-            "blocking 逐条给 check/basis 后 `--main-review <同一文件>` 判定（处置与判定步骤见 wf-review-action）")
+            f"blocking 逐条给 check/basis 后用同一文件 `review-decide {task_arg}--round "
+            f"{int(round_no)} --main-review <文件>` 判定（处置与判定步骤见 wf-review-action）")
 
 
 def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_discovery=False,
@@ -3811,7 +3820,8 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
             else:
                 facts["drift_diffs"] = drift
             facts["exits"] = [
-                "内容已变（锚点失配）：本轮报告作废，用 `review-launch` 发起新一轮后重写报告",
+                "内容已变（锚点失配）：本轮报告作废，用 "
+                f"`review-launch --task {task.get('id')}` 发起新一轮后重写报告",
                 "不要改绑旧报告到新 Check；采纳 reviewer 建议也放在 pass 判定之后"]
             raise ReviewError("WF_REVIEW_INVALID", facts)
         # 目录与文件名统一为 `review/round-N/review-<agent>.md`（与暂存目录同名同构）。
@@ -3845,7 +3855,8 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
                               {"reason": "report digest differs from the imported one",
                                "slot": record_slot, "existing": existing_digest,
                                "incoming": incoming_digest,
-                               "exits": ["同一轮不覆盖已导入报告：开新一轮 `review-launch` 重新发起审查",
+                               "exits": ["同一轮不覆盖已导入报告：开新一轮 "
+                                         f"`review-launch --task {task.get('id')}` 重新发起审查",
                                          "只是文件被误动过字节：恢复为导入时的原内容（existing 摘要）后重试"]},
                               )
         if existing_digest and existing_digest == incoming_digest:
@@ -4072,12 +4083,12 @@ def review_independence_advisory(reviewers, implementation, *, imported_count):
                                      "不是拒绝理由，不阻断判定，也不要求人签接受"})
     overlap = sorted(set(reviewers) & set(implementation or ()))
     if overlap:
-        advisory.append({"kind": "implementer_overlap", "reviewer_clis": overlap,
-                         "implementation": sorted(implementation or ()),
-                         "guidance": "审查署名与实施 CLI 相同：机制无法区分'同一份工作的自审'与"
-                                     "'同一 CLI 的独立会话'，请自行确认；要更强独立性就换一位 reviewer，"
-                                     "同一 CLI 的独立会话本就是合法审查，仅在审查 CLI 全部起不来时才走 "
-                                     "`review-decide --unavailable`"})
+            advisory.append({"kind": "implementer_overlap", "reviewer_clis": overlap,
+                             "implementation": sorted(implementation or ()),
+                             "guidance": "审查署名与实施 CLI 相同：机制无法区分'同一份工作的自审'与"
+                                         "'同一 CLI 的独立会话'，请自行确认；要更强独立性就换一位 reviewer，"
+                                         "同一 CLI 的独立会话本就是合法审查，仅在审查 CLI 全部起不来时才走 "
+                                         "审查不可用声明（review-decide --unavailable，带 --task <id>）"})
     reporter_count = int(imported_count or 0)
     if reviewers and len(reviewers) < reporter_count:
         advisory.append({"kind": "duplicate_reporter",
@@ -4367,7 +4378,7 @@ def review_input_exits(blockers):
         base = ["用 review-launch 发起新一轮后在新槽位导入并判定（已导入槽位的报告摘要不可替换；"
                 "同锚点重跑 Check 不失效）",
                 "若该槽位尚未导入且内容未变：按问题清单补齐报告（读/排除范围、轴覆盖、source-cli）后重新导入"]
-    return base + ["本轮改为不审查：`review-decide --unavailable <声明>` 留痕，任务按复杂或降级处置",
+    return base + ["本轮改为不审查：`review-decide --task <id> --unavailable <声明>` 留痕，任务按复杂或降级处置",
                    "确认无法审查时按异常退出处置，不伪造 pass"]
 
 
@@ -4392,12 +4403,13 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
     if main_review_path and unavailable_path:
         raise ReviewError("WF_USAGE_INVALID", {
             "reason": "审查不可用声明不能同时提交主会话复核",
-            "exits": ["先 review-decide --unavailable <声明> 留痕",
+            "exits": [f"先 `review-decide --task {task.get('id')} --unavailable <声明>` 留痕",
                       "或去掉 --unavailable，用 --main-review 做判定"]})
     if waiver_path and not unavailable_path:
         raise ReviewError("WF_USAGE_INVALID", {
             "reason": "审查豁免只能附加在本轮审查不可用声明上",
-            "exits": ["先 review-decide --unavailable <声明> --waiver <人签文件>",
+            "exits": [f"先 `review-decide --task {task.get('id')} --unavailable <声明> "
+                      "--waiver <人签文件>`",
                       "没有不可用声明时不要提交豁免"]})
     if register_only and unavailable_path:
         raise ReviewError("WF_USAGE_INVALID",
@@ -4409,8 +4421,10 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
         # A14：审查做不成 ≠ 问题已关闭。同批登记等于用"不可用"顺手关掉 finding。
         raise ReviewError("WF_USAGE_INVALID", {
             "reason": "审查不可用与登记关闭不能同批：这是两件不同的事实",
-            "exits": ["先 `wf review-decide --register-only --plan <处置>` 登记复核关闭",
-                      "再 `wf review-decide --unavailable <声明>` 声明本轮审查不可用"]})
+            "exits": [f"先 `wf review-decide --task {task.get('id')} --register-only --plan <处置>` "
+                      "登记复核关闭",
+                      f"再 `wf review-decide --task {task.get('id')} --unavailable <声明>` "
+                      "声明本轮审查不可用"]})
     if round_no is None:
         _path = _task_dir(ctx, task)
         _record = records.load_json(os.path.join(_path, "task.json"))
@@ -4627,7 +4641,9 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                                              task_id=task.get("id"),
                                              action_id=task["action"]["id"],
                                              action_state=task["action"]["state"]),
-                next_="处置已登记；核对剩余 blocking 和主会话复核，再用 review-decide 判定",
+                next_=("处置已登记；核对剩余 blocking 和主会话复核，再用 "
+                       f"`review-decide --task {task.get('id')} --round {int(round_no)} "
+                       "--main-review <文件>` 判定"),
                 facts={"register_only": True,
                        "registered": len(dispositions),
                        "registered_main_findings": registered_main,
@@ -4670,8 +4686,10 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                 "reason": "结论只属于最新一轮：旧轮重判不会、也不应改写当前结论",
                 "round": int(round_no), "latest_round": _latest_round,
                 "recorded_verdict": _recorded.get("verdict"),
-                "exits": [f"看该轮已记录的结论：`review-status --round {int(round_no)}`（只读）",
-                          "要改结论：用最新一轮的记录判定，或 `review-launch` 发起新一轮",
+                "exits": [f"看该轮已记录的结论：`review-status --task {task.get('id')} "
+                          f"--round {int(round_no)}`（只读）",
+                          "要改结论：用最新一轮的记录判定，或 "
+                          f"`review-launch --task {task.get('id')}` 发起新一轮",
                           "只有登记关闭（--register-only）不受此限，它不产生结论"],
             })
         waiver = None
@@ -4697,13 +4715,15 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                     raise ReviewError("WF_REVIEW_INVALID", {
                         "reason": "旧豁免绑定的是当时的任务/轮次/Check，不能用于当前对象",
                         "problems": waiver_problems,
-                        "exits": ["运行 `review-decide --waiver-draft <文件>` 取得当前对象骨架",
+                        "exits": [f"运行 `review-decide --task {task.get('id')} --waiver-draft <文件>` "
+                                  "取得当前对象骨架",
                                   "由人重新确认并填写 by/at/quote/source 后提交新豁免",
                                   "AI 不得把旧豁免重新解释为适用于新 Check；无人可问时保持 unavailable"]})
                 raise ReviewError("WF_SEMANTIC_DECISION", {
                     "reason": "审查豁免必须由人明确给出（乙口径）",
                     "problems": waiver_problems,
-                    "exits": ["先运行 `review-decide --waiver-draft <文件>` 取得骨架，再由人填写 "
+                    "exits": [f"先运行 `review-decide --task {task.get('id')} --waiver-draft <文件>` "
+                              "取得骨架，再由人填写 "
                               "by/at/quote/source",
                               "AI 不得代写或猜测人的豁免；无人可问时保持 unavailable"]})
         if unavailable:
@@ -4777,7 +4797,8 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                 raise ReviewError("WF_REVIEW_INVALID", {
                     "reason": "缺少主会话复核：reviewer 报告是辅助证据，不能只按报告判",
                     "round": int(round_no),
-                    "exits": ["先 `review-decide --main-review-draft <file>` 生成待填骨架",
+                    "exits": [f"先 `review-decide --task {task.get('id')} --main-review-draft <file>` "
+                              "生成待填骨架",
                               "填写 verdict、可选 main_findings 与 blocking 核实后，用 --main-review <file> 重跑"],
                 })
             main_payload = records.load_json(main_review_path)
@@ -4818,7 +4839,8 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                 raise ReviewError("WF_REVIEW_INVALID", {
                     "problems": main_semantic,
                     "round": int(round_no),
-                    "exits": ["修复后重跑 task-check，再 review-decide",
+                    "exits": [f"修复后重跑 `task-check --task {task.get('id')}`，再 "
+                              f"`review-decide --task {task.get('id')} --round {int(round_no)}`",
                               "无法修复时登记 judgment（kind=未核实, outcome=escalated）交人，任务暂停或异常归档；不要伪造 reviewer finding",
                               "未覆盖轴只作事实，不阻断判定；确需停止审查时由人签发审查不可用豁免"],
                 })

@@ -150,7 +150,8 @@ def export_scope_problems(task_dir, task_id, materials):
                  # 但 review-context 必须由 review-launch 产出，没有免确认的同机审阅路径）。
                  "exits": ["人执行 `wf authorize record --task <id> --file <决定.json>`，"
                            "文件里写一条 choice=export 的确认（task + materials + 人 + quote）后重跑",
-                           "审查环境确实不可用时：按 `review-decide --unavailable` 留痕，"
+                           f"审查环境确实不可用时：按 `review-decide --task {task_id} --unavailable <声明>` "
+                           "留痕，"
                            "复杂任务暂停或按设计稿 §6.5 异常归档（不是免确认地继续）"]}]
     declared = payload.get("scope_digest")
     if not declared:

@@ -925,7 +925,10 @@ def current_anchor(ctx, task, *, classified=None):
             raise CheckError("WF_CAPABILITY_UNAVAILABLE", {
                 "reason": "project anchor input missing",
                 "missing": absent,
-                "exits": ["新项目/接入任务：先 `baseline-apply` 生成基线、项目配置与 spec 骨架，再重跑 Check",
+                "exits": [f"新项目/接入任务：先 `baseline-apply --task {task.get('id')} "
+                          "--files .wf/baseline.md,.wf/project-config.json --preview --out <草稿>` "
+                          "生成基线、项目配置与 spec 骨架（人批后同 `--files` 带 `--decision <批准文件>` 应用），"
+                          "再重跑 Check",
                           "已有项目：从 Git 恢复这些文件，或按批准的基线提案重建；不要靠重新批准绕过"],
             })
         raise CheckError("WF_APPROVAL_MISSING", {"missing_anchor_inputs": missing})

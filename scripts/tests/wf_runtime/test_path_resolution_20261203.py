@@ -111,8 +111,8 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class SharedInputTaskDirFallbackTest(unittest.TestCase):
-    """共享读入解析：裸文件名先任务目录，再 cwd；与 --out 的落点同一规则。"""
+class SharedInputPathResolutionTest(unittest.TestCase):
+    """共享读入解析：裸文件名只按草稿区、再 cwd；任务目录内的文件要写显式路径。"""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -131,9 +131,12 @@ class SharedInputTaskDirFallbackTest(unittest.TestCase):
         cli._ACTIVE_ROOT, cli._ACTIVE_TASK_ID = self._old
         self._tmp.cleanup()
 
-    def test_bare_name_reads_from_task_dir(self):
+    def test_bare_name_does_not_fall_back_to_task_dir(self):
+        """裸文件名不回退到任务目录：任务目录内的文件必须写显式路径。"""
         resolved = cli.resolve_input_path("approval.json")
-        self.assertEqual(Path(resolved).resolve(), (self.task_dir / "approval.json").resolve())
+        self.assertEqual(resolved, "approval.json")
+        self.assertNotEqual(Path(resolved).resolve(),
+                            (self.task_dir / "approval.json").resolve())
 
     def test_bare_name_prefers_drafts_dir(self):
         drafts = self.root / ".wf/.runtime/drafts" / self.task_id
@@ -159,17 +162,24 @@ class SharedInputTaskDirFallbackTest(unittest.TestCase):
         finally:
             os.chdir(cwd)
 
-    def test_from_draft_loader_reads_bare_name_from_task_dir(self):
-        self.assertEqual(cli._load_decision("approval.json"), [])
+    def test_from_draft_loader_requires_explicit_task_dir_path(self):
+        with self.assertRaises(cli.CliError) as caught:
+            cli._load_decision("approval.json")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
+        self.assertEqual(cli._load_decision(str(self.task_dir / "approval.json")), [])
 
-    def test_quote_extraction_reads_same_task_draft(self):
+    def test_quote_extraction_reads_drafts_dir_not_task_dir(self):
         (self.task_dir / "quote.json").write_text(
             json.dumps([{"reason": "task words"}]), encoding="utf-8")
+        drafts = self.root / ".wf/.runtime/drafts" / self.task_id
+        drafts.mkdir(parents=True)
+        (drafts / "quote.json").write_text(
+            json.dumps([{"reason": "draft words"}]), encoding="utf-8")
         cwd = os.getcwd()
         try:
             os.chdir(self.root)
             (self.root / "quote.json").write_text(
                 json.dumps([{"reason": "cwd words"}]), encoding="utf-8")
-            self.assertEqual(tasks._quote_from_draft_or_arg("quote.json", ""), "task words")
+            self.assertEqual(tasks._quote_from_draft_or_arg("quote.json", ""), "draft words")
         finally:
             os.chdir(cwd)

@@ -48,7 +48,8 @@ class StartVerificationActionTest(unittest.TestCase):
     def test_marking_steps_done_does_not_substitute_evidence(self):
         """动作已 done 但没有证据 → 仍判未完成（防止「标 done 即算做」）。"""
         task = _task([START_VER])
-        action = {"state": "done", "next_step": None, "steps": ["verify_approval"],
+        action = {"state": "done", "next_step": None,
+                  "steps": [{"id": "verify_approval", "state": "done"}],
                   "inputs": {"task": "t1"}}
         self.assertEqual(tasks_mod._missing_start_verification_evidence(task, action), ["v-start"])
 

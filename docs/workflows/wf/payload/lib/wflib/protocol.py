@@ -285,8 +285,12 @@ def _cursor_task_pending(ctx, task_id):
 # Finish 中交付内容/规范变化使旧 Check 失效时的下一步（唯一措辞）：位置表的 finish 文案
 # 是"收工"（含"有缺项就补齐"），但 C1 已 false 时照它去试归档只会被 WF_CHECK_STALE 拒。
 # `status --task` 与 `status --run` 共用这一句（2026-12-13：实例视图此前只给位置表文案，
-# 与任务视图的"不要试归档探路"不同）。
-STALE_CHECK_NEXT = "检查已失效：先重跑 `wf task-check` 修复并重检，再考虑归档（不要试归档探路）"
+# 与任务视图的"不要试归档探路"不同）。命令必须带 `--task <id>`（对象感知），
+# 不保留"像命令却缺参数"的中间态。
+def stale_check_next(task_id=None):
+    target = f" --task {task_id}" if task_id else " --task <id>"
+    return (f"检查已失效：先重跑 `wf task-check{target}` 修复并重检，"
+            "再考虑归档（不要试归档探路）")
 
 # 显式请求的实例记录**不在这份检出里**（未提交的记录、克隆、id 打错）时的下一步。
 # 与 `STALE_CHECK_NEXT` 同性质：`status` 的 next 只能来自位置表或这里的单一措辞，
@@ -314,6 +318,12 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
     task_facts = task_facts if isinstance(task_facts, dict) else {}
     if not run:
         return None
+    run_id = run.get("id")
+    _run_tail = f" --run {run_id}" if run_id else " --run <id>"
+
+    def _run_cmd(name):
+        return f"run {name}{_run_tail}"
+
     if run.get("record_reason") == MISSING_FINAL_RUN_GROUP:
         return MISSING_FINAL_RUN_GROUP_NEXT
     if run.get("violations"):
@@ -330,15 +340,19 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
         if resume.get("operation") in ("task-abandon", "task-replace"):
             return ("游标任务已异常归档（放弃）、记录组未入库：先重入 "
                     f"`{resume.get('command')}` 续做记录组提交（原决定与逐项处置都在记录里，"
-                    "不需要重新决定），再按实例处置继续（`run terminate`）；"
-                    "不要用 `archive`（它只续做正常归档），也不要用 `run advance`")
-        return ("游标任务终态已落、记录组未入库：先重入 `archive --task <id>` 续做记录组提交，"
-                "再按实例推进（不要用 run terminate）")
+                    f"不需要重新决定），再按实例处置继续（`{_run_cmd('terminate')}`）；"
+                    "不要用 archive（它只续做正常归档），也不要用 advance")
+        _cursor_task = ((run.get("cursor_task") or {}).get("id")
+                        or (run.get("cursor") or {}).get("task_id"))
+        _archive_cmd = (f"archive --task {_cursor_task}" if _cursor_task
+                        else "archive --task <id>")
+        return (f"游标任务终态已落、记录组未入库：先重入 `{_archive_cmd}` 续做记录组提交，"
+                f"再按实例推进（不要用 `{_run_cmd('terminate')}`）")
     if run.get("cursor_task_record_unverifiable"):
         reason = ((run.get("cursor_task") or {}).get("record_reason")
                   or "记录不在 HEAD、工作树也没有差异")
         return ("游标任务的归档记录不可核实（" + str(reason) + "）：按 `inspect` 的治理问题"
-                "核对归档目录与历史；不要重复 `archive`，也不要把实例当作已完整持久化")
+                "核对归档目录与历史；不要重复归档，也不要把实例当作已完整持久化")
     _pending_children = [item for item in (run.get("pending_task_records") or [])
                          if isinstance(item, dict)]
     if _pending_children:
@@ -348,7 +362,8 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
                   else f"（另有 {len(_pending_children) - 1} 个，见 pending_task_records）")
         if _resume.get("command"):
             if run.get("terminal"):
-                _mode = "run terminate" if run.get("closing_mode") == "abnormal" else "run finish"
+                _mode = _run_cmd("terminate" if run.get("closing_mode") == "abnormal"
+                                 else "finish")
                 return ("实例已落终态，但有关联任务的记录组未入库：先重入 `" +
                         str(_resume["command"]) + "` 续做记录组提交" + _extra +
                         "；补齐后重入 `" + _mode + "` 核对（不要把它当作已完整持久化）")
@@ -370,37 +385,40 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
             if run.get("record_unprovable"):
                 return ("记录组的成员身份无法用 Git 内容证明（换行/过滤器转换，或记录的摘要不是"
                         "仓库形态）：补授权补不回来。先 `wf inspect` 只读核对，再由人 "
-                        "`run terminate` 接管（异常终止，如实记录为异常收尾）")
+                        f"`{_run_cmd('terminate')}` 接管（异常终止，如实记录为异常收尾）")
             if run.get("record_missing"):
                 return ("记录组缺件：按 `wf inspect` 核对缺失文件；缺件不能靠补授权补齐，"
-                        "也不能靠新建对象补；确实补不回来时由人 `run terminate` 接管"
+                        f"也不能靠新建对象补；确实补不回来时由人 `{_run_cmd('terminate')}` 接管"
                         "（异常终止，如实记录）")
             if run.get("closing_mode") == "abnormal":
-                return ("实例已异常终止但记录组尚未提交：按 `run terminate` 的处置/授权续做提交"
-                        "（不要用 run finish）")
-            return ("实例已结束但记录组尚未提交：按 `run finish --draft` 的记录组补 commit 授权后"
-                    "重入 `run finish` 续做提交")
+                return ("实例已异常终止但记录组尚未提交：按 "
+                        f"`{_run_cmd('terminate')}` 的处置/授权续做提交"
+                        f"（不要用 `{_run_cmd('finish')}`）")
+            return ("实例已结束但记录组尚未提交：按 "
+                    f"`{_run_cmd('finish')} --draft` 的记录组补 commit 授权后"
+                    f"重入 `{_run_cmd('finish')}` 续做提交")
         if run.get("complete") is False:
             # 终态已落、实例记录组已入库，但子对象记录组还没闭合：不得说"已结束"。
             # 只在投影**明确**给出 False 时这样说：缺该事实（旧调用面/夹具）不构成未完成。
             _first = (run.get("pending_task_records") or [{}])[0]
-            _resume = (_first.get("resume") or {}).get("command") or "run terminate --run <id>"
-            _mode = "run terminate" if run.get("closing_mode") == "abnormal" else "run finish"
+            _resume = (_first.get("resume") or {}).get("command") or _run_cmd("terminate")
+            _mode = _run_cmd("terminate" if run.get("closing_mode") == "abnormal" else "finish")
             return ("实例已落终态，但子任务记录组未闭合：先按 `" + str(_resume) +
                     "` 续做记录组提交，再重入 `" + _mode + "` 核对（不要把它当作已完整持久化）")
         _scope_evidence = run.get("record_scope_evidence") or {}
         if _scope_evidence.get("resolved_violation"):
             return ("实例已结束，记录组内容身份与完成判据一致；历史上已证明的提交偏离已由人"
                     "合法处置并经当前 HEAD/Index/工作树内容核实（见 facts.run.record_scope_evidence）："
-                    "只读 `run locate` 查看结果；历史事实保留，不自动删除，也不要据此重复提交")
+                    f"只读 `{_run_cmd('locate')}` 查看结果；历史事实保留，不自动删除，"
+                    "也不要据此重复提交")
         if _scope_evidence.get("state") == "insufficient":
             # 当前内容完整性成立，但结案提交的来源不可证明（浅历史边界/合并压缩整合）：
             # 不再建议 revert，也不要求补提交；要来源证明只能换完整历史核对。
             return ("实例已结束，记录组内容身份与完成判据一致；本检出无法证明结案提交的来源"
                     "（浅历史边界或合并/压缩整合，父提交不可达或混入别的历史）：只读 "
-                    "`run locate` 查看结果；需要来源证明时在完整历史上核对，"
+                    f"`{_run_cmd('locate')}` 查看结果；需要来源证明时在完整历史上核对，"
                     "不要据此 revert、重置或改写已完成记录")
-        return "实例已结束：只读 `run locate` 查看结果"
+        return f"实例已结束：只读 `{_run_cmd('locate')}` 查看结果"
     if run.get("closing_mode"):
         if run.get("closing_mode") == "abnormal":
             import shlex
@@ -411,30 +429,31 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
             elif run.get("plan_recorded", True):
                 # 临时计划文件丢失但 closing 记录里固定了同一份计划：按记录续做，
                 # 不再重复一个不存在的绝对路径。
-                _cmd = f"`run terminate --run {run.get('id')}`"
+                _cmd = f"`{_run_cmd('terminate')}`"
             else:
-                _cmd = (f"`run terminate --run {run.get('id')} --preview`（临时计划文件缺失且"
+                _cmd = (f"`{_run_cmd('terminate')} --preview`（临时计划文件缺失且"
                         "记录里没有可重建计划：按预览补齐原计划材料）")
             return (f"实例正在结案（异常终止未完成）：用 {_cmd} 续做同一计划"
                     "（原计划即可，不需要重新预览/重新决定）；不用 advance")
-        return "实例正在结案：用 `run finish` 续做结案，不用 advance"
+        return f"实例正在结案：用 `{_run_cmd('finish')}` 续做结案，不用 advance"
     if run.get("paused"):
-        return "wf run resume（实例已暂停：继续前先恢复；不要用 advance 绕过）"
+        return f"用 `{_run_cmd('resume')}` 恢复实例后继续（已暂停：不要用 advance 绕过）"
     if run.get("all_steps_settled"):
-        return ("所有步骤已记录结果：用 `run finish`（先 `--draft` 取记录组）正常结束，"
-                "或 `run terminate` 异常终止")
+        return (f"所有步骤已记录结果：用 `{_run_cmd('finish')}`（先 `--draft` 取记录组）正常结束，"
+                f"或 `{_run_cmd('terminate')}` 异常终止")
     if task_facts.get("status") and task_facts.get("status") != "archived":
         phase = task_facts.get("phase")
         # 暂停/挂起交给位置表（恢复优先）；finish 且 C1 失效时给同一句"先重检"，
         # 与 `status --task` 的投影逐字一致（I02：允许粒度不同，不允许结论冲突）。
         if phase == "finish" and check_valid is False \
                 and not task_facts.get("paused") and not task_facts.get("suspended"):
-            return STALE_CHECK_NEXT
+            return stale_check_next(task_facts.get("id")
+                                    or (run.get("cursor") or {}).get("task_id"))
         if phase in ("plan", "execute", "check", "finish"):
             return states().next_for(
                 task_facts.get("status"), phase, paused=bool(task_facts.get("paused")),
                 suspended=bool(task_facts.get("suspended")), approved=approved)
-    return "wf run advance（实例游标的下一步：生成/结案当前步骤）"
+    return f"`{_run_cmd('advance')}`（实例游标的下一步：生成/结案当前步骤）"
 
 
 # --------------------------------------------------------------------------
@@ -444,7 +463,7 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
 # 命令是 `archive`。此前多处 `next_` 只写「finish（wf-finish）」，终验主链实例据此
 # `wf help finish` 得到 unknown subcommand（2026-11-28）。需要写"请人收工"的入口共用
 # 这一句，避免各写一份再漂。
-FINISH_NEXT = "由人调用 wf-finish 收工（宿主 skill；归档命令是 `archive`）"
+FINISH_NEXT = "由人调用 wf-finish 收工（宿主 skill；归档命令是 `archive --task <id>`）"
 
 
 # --------------------------------------------------------------------------

@@ -380,10 +380,12 @@ class EffectiveConfigLifecycleTest(unittest.TestCase):
         H.check(entry_after and entry_after.get("ready") is False
                 and "WF_CAPABILITY_UNAVAILABLE" in (entry_after.get("blockers") or []),
                 f"配置未生效时 ready 不得推荐会被 gate/start 拒绝的任务：{entry_after}")
-        H.check("task-approve" not in (after.next or ""),
-                f"配置未生效时 next 不得把 AI 导向会拒绝的 task-approve：{after.next}")
-        H.check("task-start" not in (after.next or ""),
-                f"配置未生效时 next 不得指向会拒绝的 task-start：{after.next}")
+        next_text = after.next or ""
+        H.check("baseline-apply" in next_text and "facts.approved" in next_text,
+                f"配置未生效时 next 必须指向可执行的恢复路线：{next_text}")
+        for command in ("task-approve", "task-start", "task-check"):
+            H.check(f"{command} --task {task_id}" not in next_text,
+                    f"配置未生效时 next 不得把普通任务 {task_id} 导向会拒绝的 {command}：{next_text}")
 
     def test_baseline_apply_rejects_approval_draft_from_another_task(self):
         project = self._project()
@@ -621,15 +623,8 @@ class EffectiveConfigLifecycleTest(unittest.TestCase):
         # 首次失败已固定计划；随后出现计划外的新未提交路径。
         with open(project.path("src", "extra-leftover.py"), "w", encoding="utf-8") as handle:
             handle.write("leftover\n")
-        # 坏提交仍在 HEAD 时，仅把工作树恢复 pending_bytes 不构成提交级处置：
-        # 必须先由人回退该提交，才进入未提交残留路径判定。
-        still_violating = project.wf("task-abandon", "--task", task_id,
-                                     "--decision", decision_rel,
-                                     "--disposition", disposition_rel,
-                                     expect="WF_PERSISTENCE_FAILED")
-        H.check("src/calc.py" in (still_violating.fact("changed") or []),
-                f"提交里的改写未回退前仍报违规：{still_violating.facts}")
-        project.git("reset", "--mixed", "HEAD^")
+        # 候选提交被拒时真实 HEAD 未前移、没有坏提交需要回退：恢复原字节后重入
+        # 直接进入未提交残留路径判定。
         leftover = project.wf("task-abandon", "--task", task_id,
                               "--decision", decision_rel,
                               "--disposition", disposition_rel,

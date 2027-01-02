@@ -141,6 +141,11 @@ class ProtocolInvariantTest(unittest.TestCase):
         table.update(self.states.next_by_mark)
         for key, text in table.items():
             named = re.findall(r"wf ([a-z][a-z0-9-]*)", text)
+            if not named:
+                # 步骤名写法（2027-01-01 A4）：命令名写在括号里、不再以 "wf <cmd>" 形式出现。
+                # 仍要求点名真实命令（存在性照旧核）。
+                named = [name for name in re.findall(r"(?<![a-z-])([a-z][a-z0-9-]{2,})(?![a-z-])", text)
+                         if name in self.cli.COMMANDS]
             self.assertTrue(named, f"{key} 的 next 没有点名任何 wf 命令：{text}")
             for command in named:
                 self.assertIn(command, self.cli.COMMANDS, f"{key} 的 next 指向不存在的命令：{command}")

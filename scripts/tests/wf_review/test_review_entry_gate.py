@@ -84,13 +84,33 @@ class RoundEntryGateTest(unittest.TestCase):
         result = self.status_next(self.write_task("in_progress", "light"))
         self.assertIn("轻量任务没有必需的外部审查轮", result["next"])
         # 外部审查对轻量任务是可选工具，不写成禁止、也不写成必需
-        self.assertIn("可直接 review-launch", result["next"])
+        self.assertIn("可直接 `review-launch --task t1`", result["next"])
         # 可选不等于无后果：自愿轮的未关闭 blocking 同样进归档门禁
         self.assertIn("未关闭 blocking", result["next"])
 
     def test_complex_task_still_gets_launch(self):
         result = self.status_next(self.write_task("in_progress", "complex"))
-        self.assertIn("先 review-launch", result["next"])
+        self.assertIn("先 `review-launch --task t1`", result["next"])
+
+    def test_status_next_commands_pass_usage_guards(self):
+        """review-status 的 next 里的命令必须可照抄：对象参数齐全、旗标合法。"""
+        import shlex
+
+        for status, complexity in (("in_progress", "light"), ("in_progress", "complex"),
+                                   ("archived", "complex")):
+            result = self.status_next(self.write_task(status, complexity))
+            text = result.get("next") or ""
+            for chunk in text.split("`")[1::2]:
+                chunk = chunk.strip()
+                if chunk.startswith("wf "):
+                    chunk = chunk[3:]
+                argv = shlex.split(chunk) if chunk else []
+                if not argv or argv[0] not in cli.COMMANDS:
+                    continue
+                if argv[0] in cli.EXPLICIT_TASK_COMMANDS:
+                    self.assertIn("--task", argv, f"命令缺 --task：{text}")
+                cli.require_explicit_task(argv[0], argv)
+                cli.validate_usage(argv[0], argv[1:])
 
     # -- launch 首报 ------------------------------------------------------
     def test_launch_on_archived_task_reports_terminal_state(self):

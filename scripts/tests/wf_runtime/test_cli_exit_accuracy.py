@@ -38,7 +38,7 @@ class UsageExitTest(unittest.TestCase):
         with self.assertRaises(cli.CliError) as caught:
             runs.finish(object(), args)
         self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")
-        self.assertIn("run terminate --preview", caught.exception.facts.get("exits")[0])
+        self.assertIn("run terminate --run <id> --preview", caught.exception.facts.get("exits")[0])
 
 
 class FilesArgSplitTest(unittest.TestCase):

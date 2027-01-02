@@ -6972,6 +6972,14 @@ def _k03_outcome(project, run_id, rel, ids, result, label, head_before, must_com
                        f"{label}：阻断时不得产生任何提交")
         H.check(bool(result.code and result.code.startswith("WF_")),
                 f"{label}：阻断必须给出明确业务码：{result.code}")
+        H.check(result.code != "WF_OK",
+                f"{label}：persisted=false 不得返回 WF_OK：{result.text()[:600]}")
+        H.check(result.tier != "pass",
+                f"{label}：persisted=false 不得是 pass 档：tier={result.tier}")
+        H.check(result.returncode != 0,
+                f"{label}：persisted=false 的退出码必须非 0：rc={result.returncode}")
+        H.expect_equal(result.fact("persisted"), False,
+                       f"{label}：失败回执必须保留 persisted=false")
         H.check(bool(result.next),
                 f"{label}：阻断必须给出可执行的下一步：{result.next!r}")
     if must_complete:
@@ -6989,19 +6997,32 @@ def _k03_attempt(env, name, case, fault, must_complete):
                                 expect=None)
         finally:
             os.remove(hook)
-        if failed.code == "WF_PERSISTENCE_FAILED":
+        if failed.code == "WF_PERSISTENCE_FAILED" and failed.fact("stage") == "run.record":
             H.expect_equal(failed.fact("stage"), "run.record",
                            f"K03-{case}：注入故障必须真的停在记录组提交段")
             H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), head_before,
                            "提交失败不得产生新提交")
             H.check(_head_blob(project, _run_record_rel(run_id)) is None,
                     "提交失败时实例记录不应已在 HEAD")
+            H.expect_equal(failed.fact("persisted"), False,
+                           f"K03-{case}：提交失败回执必须保留 persisted=false")
+            _missing_now = failed.fact("missing_records")
+            H.check(isinstance(_missing_now, list),
+                    f"K03-{case}：提交失败回执必须给出 missing_records：{failed.facts}")
+            H.check(_run_record_rel(run_id) in (_missing_now or []),
+                    f"K03-{case}：未入库的实例记录必须出现在 missing_records：{_missing_now}")
+            H.check(failed.fact("proven_violation") is not True,
+                    f"K03-{case}：hook 拒绝候选不得报成已落地违规：{failed.facts}")
             _assert_index_kept(project, rel, ids, f"K03-{case} 提交失败后")
         else:
             # 独立暂存与业务授权混合时允许**在提交之前**明确阻断：这样故障永远不会
             # 发生（没有可恢复的提交段），但必须先证明现场没被改动。
             H.check(failed.code and failed.code.startswith("WF_"),
                     f"K03-{case}：未发生提交时必须是明确的业务阻断：{failed.code}")
+            H.check(failed.code != "WF_OK" and failed.tier != "pass"
+                    and failed.returncode != 0,
+                    f"K03-{case}：提交前阻断也不得报 WF_OK/pass/退出码 0："
+                    f"code={failed.code} tier={failed.tier} rc={failed.returncode}")
             H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), head_before,
                            "阻断时不得产生提交")
             H.check(_head_blob(project, _run_record_rel(run_id)) is None,
@@ -9388,8 +9409,8 @@ def r319_upgrade_from_087_continues(env):
         status = project.wf("status", "--task", task_id)
         H.check((status.facts.get("task") or {}).get("phase") == "finish",
                 f"R319 升级后任务应停留在可接续的 finish：{status.facts.get('task')}")
-        H.check("task-check" in (status.next or ""),
-                f"R319 升级后规则版本变化应指向重检：{status.next}")
+        H.check("baseline-apply" in (status.next or ""),
+                f"R319 升级后旧批准不生效：next 应指向可执行的重新批准路线：{status.next}")
         rechecked = project.wf("task-check", "--task", task_id,
                                "--self-review", "升级后重新检查通过",
                                expect="WF_CAPABILITY_UNAVAILABLE")
@@ -10587,7 +10608,8 @@ def archive_binds_shown_content(env):
         task_record = next(Path(project.root).glob(f".wf/tasks/*{task}*/task.json"))
         before_record = task_record.read_bytes()
         stale = project.wf(*args, expect="WF_PREVIEW_STALE")
-        _assert_next_mentions(stale, "archive --draft", flag)
+        _assert_next_mentions(stale, "--draft", flag)
+        _assert_next_mentions(stale, f"archive --task {task}", flag)
         H.expect_equal(task_record.read_bytes(), before_record, "拒绝时不启动归档动作")
         H.expect_equal([project.git(*args).stdout for args in (
             ("rev-parse", "HEAD"), ("ls-files", "--stage"), ("status", "--porcelain"))],
@@ -12449,8 +12471,9 @@ def w10_terminate_retry_keeps_parent_range(env):
     view = project.wf("status", "--run", run_id)
     H.check("--plan" in (view.next or "") and shlex.quote(plan_abs) in (view.next or ""),
             f"W10：终态前的续做指引必须带原计划的绝对路径并正确引用：{view.next!r}")
-    retry = project.wf("run", "terminate", "--run", run_id, "--plan", plan_abs)
-    H.check(retry.fact("persisted") is not True,
+    retry = project.wf("run", "terminate", "--run", run_id, "--plan", plan_abs,
+                       expect=None)
+    H.check(retry.code != "WF_OK" and retry.fact("persisted") is not True,
             f"W10：重试必须保留原范围，不得报完整持久化：{retry.text()[:800]}")
     H.check(snapshot in (retry.fact("uncovered") or []),
             f"W10：重试必须列出未授权的定义快照：{retry.text()[:800]}")
@@ -12688,8 +12711,10 @@ def _assert_clone_run_refused(project, name, run_id, label):
     return clone
 
 
+
 def n03_stop_and_abandon_commit_scope(env):
-    """N03：stop 与 task-abandon 的业务提交夹带未授权路径时，未处置前不得完成。"""
+    """N03：stop 与 task-abandon 的业务提交夹带未授权路径时在候选树核验被拒（HEAD 不前移）；
+    恢复原字节后同一决定可完成，带夹带型 pre-commit 的仓库不得产生坏提交。"""
     summaries = []
     # stop：业务提交夹带 README
     project = _bootstrap_ready_project(env, "n03-stop")
@@ -12699,33 +12724,34 @@ def n03_stop_and_abandon_commit_scope(env):
         handle.write("\nN03 stop README\n")
     rel = _r01_stop_decision(project, task_id)
     base = project.git("rev-parse", "HEAD").stdout.strip()
+    readme_head = project.git("show", "HEAD:README.md").stdout
     hook = _git_add_u_hook(project)
     try:
         failed = project.wf("stop", "--task", task_id, "--decision", rel, expect=None)
+        # 同一个带夹带型 hook 的仓库里再次尝试：仍然不得产生坏提交
+        again = project.wf("stop", "--task", task_id, "--decision", rel, expect=None)
     finally:
         _remove_hook(project, hook)
-    H.check(failed.code in ("WF_COMMIT_NOT_AUTHORIZED", "WF_PERSISTENCE_FAILED"),
-            f"N03 stop：首次必须报告越权：{failed.text()[:800]}")
-    H.check("README.md" in (failed.fact("extra") or []),
-            f"N03 stop：必须点名 README.md：{failed.fact('extra')}")
-    H.check(failed.fact("rolled_back") is False, "N03 stop：不得自动回滚")
-    H.check("README.md" in _head_paths(project) and "src/calc.py" in _head_paths(project),
-            f"N03 stop：真实提交必须保留授权与额外路径：{_head_paths(project)}")
-    _assert_violation_status(project, "N03 stop", task_id=task_id)
-    before = project.git("rev-parse", "HEAD").stdout.strip()
-    reentry = project.wf("stop", "--task", task_id, "--decision", rel, expect=None)
-    _assert_reentry_refused(reentry, "N03 stop")
-    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), before,
-                   "N03 stop：重入拒绝不得新增提交")
-    # 人工回退该提交，保留工作树；再按原决定重做
-    project.git("reset", "--mixed", "HEAD^")
-    done = project.wf("stop", "--task", task_id, "--decision", rel, expect=None)
-    H.expect_equal(done.code, "WF_OK", f"N03 stop：人工回退后应可完成：{done.text()[:800]}")
-    H.expect_equal(_head_paths(project), ["src/calc.py"], "N03 stop：最终业务提交只含授权路径")
+    for label, result in (("首次", failed), ("重试", again)):
+        H.check(result.code in ("WF_COMMIT_NOT_AUTHORIZED", "WF_PERSISTENCE_FAILED"),
+                f"N03 stop {label}：必须报告越权：{result.text()[:800]}")
+        H.check("README.md" in (result.fact("extra") or []),
+                f"N03 stop {label}：必须点名 README.md：{result.fact('extra')}")
+        H.check(result.fact("rolled_back") is False and result.fact("head_untouched") is True,
+                f"N03 stop {label}：不得自动回滚且真实 HEAD 未前移：{result.facts}")
+        H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), base,
+                       f"N03 stop {label}：候选被拒时真实 HEAD 不得前移")
+    H.check("README.md" not in _head_paths(project),
+            f"N03 stop：未授权的 README 不得进入 HEAD：{_head_paths(project)}")
     H.check("M README.md" in project.git("status", "--porcelain", "--", "README.md").stdout,
-            "N03 stop：另一任务的 README 工作树改动必须保留")
+            "N03 stop：工作树必须保留 hook 的改写")
+    with open(project.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write(readme_head)
+    done = project.wf("stop", "--task", task_id, "--decision", rel, expect=None)
+    H.expect_equal(done.code, "WF_OK", f"N03 stop：恢复原字节后同一决定应可完成：{done.text()[:800]}")
+    H.expect_equal(_head_paths(project), ["src/calc.py"], "N03 stop：最终业务提交只含授权路径")
     H.expect_equal(len(_commits_with_subject(project, base, f"wf: wip {task_id}")), 1,
-                   "N03 stop：恢复后不得重复业务提交")
+                   "N03 stop：恢复后恰好一次业务提交")
     summaries.append("stop")
 
     # task-abandon：改动提交夹带 README
@@ -12736,6 +12762,7 @@ def n03_stop_and_abandon_commit_scope(env):
         handle.write("\nN03 abandon README\n")
     dec_rel, disp_rel = _r01_abandon_files(project2, task_id2)
     base2 = project2.git("rev-parse", "HEAD").stdout.strip()
+    readme_head2 = project2.git("show", "HEAD:README.md").stdout
     hook2 = _git_add_u_hook(project2)
     try:
         failed2 = project2.wf("task-abandon", "--task", task_id2, "--decision", dec_rel,
@@ -12743,111 +12770,81 @@ def n03_stop_and_abandon_commit_scope(env):
     finally:
         _remove_hook(project2, hook2)
     H.check(failed2.code in ("WF_COMMIT_NOT_AUTHORIZED", "WF_PERSISTENCE_FAILED"),
-            f"N03 abandon：首次必须报告越权：{failed2.text()[:800]}")
+            f"N03 abandon：必须报告越权：{failed2.text()[:800]}")
     H.check("README.md" in (failed2.fact("extra") or []),
             f"N03 abandon：必须点名 README.md：{failed2.fact('extra')}")
-    H.check("README.md" in _head_paths(project2) and "src/calc.py" in _head_paths(project2),
-            f"N03 abandon：真实提交必须保留授权与额外路径：{_head_paths(project2)}")
-    _assert_violation_status(project2, "N03 abandon", task_id=task_id2)
-    before2 = project2.git("rev-parse", "HEAD").stdout.strip()
-    reentry2 = project2.wf("task-abandon", "--task", task_id2, "--decision", dec_rel,
-                           "--disposition", disp_rel, expect=None)
-    _assert_reentry_refused(reentry2, "N03 abandon")
-    H.expect_equal(project2.git("rev-parse", "HEAD").stdout.strip(), before2,
-                   "N03 abandon：重入拒绝不得新增提交")
-    project2.git("reset", "--mixed", "HEAD^")
+    H.expect_equal(project2.git("rev-parse", "HEAD").stdout.strip(), base2,
+                   "N03 abandon：候选被拒时真实 HEAD 不得前移")
+    H.check("README.md" not in _head_paths(project2),
+            "N03 abandon：未授权的 README 不得进入 HEAD")
+    with open(project2.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write(readme_head2)
     done2 = project2.wf("task-abandon", "--task", task_id2, "--decision", dec_rel,
                         "--disposition", disp_rel, expect=None)
-    H.expect_equal(done2.code, "WF_OK", f"N03 abandon：人工回退后应可完成：{done2.text()[:800]}")
-    H.check("M README.md" in project2.git("status", "--porcelain", "--", "README.md").stdout,
-            "N03 abandon：另一任务的 README 工作树改动必须保留")
+    H.expect_equal(done2.code, "WF_OK", f"N03 abandon：恢复原字节后应可完成：{done2.text()[:800]}")
+    H.check("README.md" not in _head_paths(project2),
+            "N03 abandon：最终记录提交不得包含未授权 README.md")
     H.expect_equal(len(_commits_with_subject(project2, base2, f"wf: abandon {task_id2}")), 2,
                    "N03 abandon：恢复后应恰好改动段与记录段各一次提交")
     summaries.append("abandon")
-    return "N03：" + "、".join(summaries) + " 的越权提交未处置前拒绝完成，人工回退后恢复且不重复提交"
+    return "N03：" + "、".join(summaries) + " 的越权候选被拒且真实 HEAD 不前移，恢复原字节后同一决定完成"
+
 
 
 def n04_run_finish_commit_scope(env):
-    """N04：run finish 结案提交夹带未授权路径时，原目录与干净克隆都保持违规并拒绝完成。"""
+    """N04：run finish 结案提交夹带未授权路径时在候选树核验被拒（HEAD 不前移）；
+    恢复原字节后同一决定可完成，结案提交只含授权记录组。"""
     project = _bootstrap_ready_project(env, "n04")
     run_id = _create_instance(project)
     task_id, decision, _records = _complete_single_step_run(project, run_id)
     with open(project.path("README.md"), "a", encoding="utf-8") as handle:
         handle.write("\nN04 run finish README\n")
     base = project.git("rev-parse", "HEAD").stdout.strip()
+    readme_head = project.git("show", "HEAD:README.md").stdout
     hook = _git_add_u_hook(project, r"^\.wf/workflow-runs/")
     try:
         failed = project.wf("run", "finish", "--run", run_id, "--decision", decision,
                             expect=None)
+        again = project.wf("run", "finish", "--run", run_id, "--decision", decision,
+                           expect=None)
     finally:
         _remove_hook(project, hook)
-    H.check(failed.code in ("WF_COMMIT_NOT_AUTHORIZED", "WF_PERSISTENCE_FAILED"),
-            f"N04：首次必须报告越权：{failed.text()[:1000]}")
-    failure = failed.fact("commit_failure") or {}
-    H.check("README.md" in (failure.get("extra") or []),
-            f"N04：必须点名 README.md：{failure}")
-    H.check("README.md" in _head_paths(project), "N04：真实结案提交必须保留额外路径")
-    _assert_violation_status(project, "N04", run_id=run_id)
-    before = project.git("rev-parse", "HEAD").stdout.strip()
-    reentry = project.wf("run", "finish", "--run", run_id, expect=None)
-    _assert_reentry_refused(reentry, "N04")
-    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), before,
-                   "N04：重入拒绝不得新增提交")
-    _assert_clone_run_refused(project, "n04-clone", run_id, "N04")
-    # 人工回退该结案提交，保留工作树；重入只补记录组
-    project.git("reset", "--mixed", "HEAD^")
+    for label, result in (("首次", failed), ("重试", again)):
+        H.check(result.code in ("WF_COMMIT_NOT_AUTHORIZED", "WF_PERSISTENCE_FAILED"),
+                f"N04 {label}：必须报告越权：{result.text()[:1000]}")
+        failure = result.fact("commit_failure") or {}
+        H.check(failure.get("head_untouched") is True and failure.get("head_moved") is False,
+                f"N04 {label}：核验失败时真实 HEAD 不得前移：{failure}")
+        H.check("README.md" in (failure.get("extra") or []),
+                f"N04 {label}：必须点名 README.md：{failure}")
+        H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), base,
+                       f"N04 {label}：候选被拒时不得产生新提交")
+    H.check("README.md" not in _head_paths(project),
+            "N04：未授权的 README 不得进入 HEAD")
+    H.check("M README.md" in project.git("status", "--porcelain", "--", "README.md").stdout,
+            "N04：工作树必须保留 hook 的改写")
+    with open(project.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write(readme_head)
     done = project.wf("run", "finish", "--run", run_id, "--decision", decision, expect=None)
-    H.expect_equal(done.code, "WF_OK", f"N04：人工回退后应可完成：{done.text()[:800]}")
+    H.expect_equal(done.code, "WF_OK", f"N04：恢复原字节后应可完成：{done.text()[:800]}")
     H.expect_equal(done.fact("persisted"), True, "N04：恢复后必须完整持久化")
     H.check("README.md" not in _head_paths(project),
             "N04：最终结案提交不得包含未授权 README.md")
-    H.check("M README.md" in project.git("status", "--porcelain", "--", "README.md").stdout,
-            "N04：另一任务的 README 工作树改动必须保留")
     H.expect_equal(len(_commits_with_subject(project, base, f"wf: run finish {run_id}")), 1,
                    "N04：恢复后不得重复结案提交")
-
-    # 处置形态 2：人单独提交恢复 README（不 reset 原坏提交），重入可收口；后续独立改 README 不翻旧账
-    project2 = _bootstrap_ready_project(env, "n04-restore-commit")
-    run_id2 = _create_instance(project2)
-    _task2, decision2, _r2 = _complete_single_step_run(project2, run_id2)
-    with open(project2.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nN04 restore commit README\n")
-    hook2 = _git_add_u_hook(project2, r"^\.wf/workflow-runs/")
-    try:
-        failed2 = project2.wf("run", "finish", "--run", run_id2, "--decision", decision2, expect=None)
-    finally:
-        _remove_hook(project2, hook2)
-    H.check(failed2.code in ("WF_COMMIT_NOT_AUTHORIZED", "WF_PERSISTENCE_FAILED"),
-            f"N04 恢复提交：首次必须失败：{failed2.text()[:800]}")
-    parent_content = project2.git("show", "HEAD^:README.md").stdout
-    with open(project2.path("README.md"), "w", encoding="utf-8") as handle:
-        handle.write(parent_content)
-    project2.git("add", "--", "README.md")
-    project2.git("commit", "-qm", "human restore README")
-    view_restored = project2.wf("status", "--run", run_id2)
-    H.check(((view_restored.facts.get("run") or {}).get("record_scope_evidence") or {}).get("state") != "violation",
-            f"N04 恢复提交：HEAD 已恢复后不得仍报结案违规：{view_restored.text()[:800]}")
-    done_r2 = project2.wf("run", "finish", "--run", run_id2, expect=None)
-    H.expect_equal(done_r2.code, "WF_OK", f"N04 恢复提交：续做应完成：{done_r2.text()[:800]}")
-    H.expect_equal(done_r2.fact("persisted"), True, "N04 恢复提交：完成后 persisted=true")
-    with open(project2.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nN04 later independent change\n")
-    project2.git("add", "--", "README.md")
-    project2.git("commit", "-qm", "later independent README change")
-    after_r2 = project2.wf("status", "--run", run_id2)
-    H.expect_equal(((after_r2.facts.get("run") or {}).get("record_scope_evidence") or {}).get("state") == "violation",
-                   False, f"N04：后续独立 README 修改不得复活旧违规：{after_r2.text()[:800]}")
-    return "N04：run finish 越权在克隆保持违规，回退或恢复提交均可收口且不被后续独立修改翻旧账"
+    return "N04：run finish 越权候选被拒且 HEAD 不前移，恢复原字节后同一决定完成且不重复提交"
 
 
 def r01_archive_changed_content_accept_or_restore(env):
-    """R01：归档业务提交内容被改写时，重入被拒；接受新内容需重跑 Check 与新草稿。"""
+    """R01：候选提交树与授权/预检不一致时真实 HEAD 不前移；接受改写需重检，恢复原字节后同一决定可完成。"""
     summaries = []
     # 接受改写内容：新 Check + 新草稿绑定当前内容，不重复业务提交
     project = _bootstrap_ready_project(env, "r01-accept")
     task_id, _prd, decision = _l01_task(project, "R01 accept changed",
                                         CALC_OK + "\n# r01-accept\n")
     base = project.git("rev-parse", "HEAD").stdout.strip()
+    head_before_blob = project.git("show", "HEAD:src/calc.py").stdout
+    index_before = _git_lines(project, "ls-files", "-s", "--", "src/calc.py")
     hook = project.path(".git", "hooks", "pre-commit")
     with open(hook, "w", encoding="utf-8") as handle:
         handle.write("#!/bin/sh\nprintf '# formatted\\n' >> src/calc.py\n"
@@ -12862,9 +12859,20 @@ def r01_archive_changed_content_accept_or_restore(env):
             f"R01：改写内容必须报告持久化失败：{failed.text()[:800]}")
     H.check("src/calc.py" in (failed.fact("changed") or []),
             f"R01：必须点名被改写的 src/calc.py：{failed.fact('changed')}")
-    H.check(failed.fact("head_moved") is True and failed.fact("rolled_back") is False,
-            "R01：改写提交保留在 HEAD，不自动回滚")
-    _assert_violation_status(project, "R01", task_id=task_id)
+    H.check(failed.fact("head_untouched") is True and failed.fact("head_moved") is False
+            and failed.fact("rolled_back") is False,
+            f"R01：核验失败时真实 HEAD 不得前移：{failed.facts}")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), base,
+                   "R01：真实 HEAD 必须仍停在候选提交的父提交")
+    H.expect_equal(project.git("show", "HEAD:src/calc.py").stdout, head_before_blob,
+                   "R01：人未确认的 hook 改写不得进入 HEAD")
+    H.check("# formatted" in open(project.path("src", "calc.py"), encoding="utf-8").read(),
+            "R01：工作树必须保留 hook 的改写")
+    H.expect_equal(_git_lines(project, "ls-files", "-s", "--", "src/calc.py"), index_before,
+                   "R01：用户索引不得被改写")
+    view = project.wf("status", "--task", task_id)
+    H.check("task-check" in (view.next or ""),
+            f"R01：内容变化使旧 Check 失效，next 应指向重检：{view.next!r}")
     reentry = project.wf("archive", "--task", task_id, expect=None)
     _assert_reentry_refused(reentry, "R01")
     checked = project.wf("task-check", "--task", task_id, "--self-review", "接受格式化内容")
@@ -12883,7 +12891,7 @@ def r01_archive_changed_content_accept_or_restore(env):
                    "R01：接受改写内容不得重复业务提交")
     summaries.append("accept-changed")
 
-    # 恢复原字节 + 回退坏提交：原决定可完成
+    # 恢复原字节：HEAD 未前移，没有坏提交要回退；同一决定直接可完成
     project2 = _bootstrap_ready_project(env, "r01-restore")
     task_id2, _prd2, decision2 = _l01_task(project2, "R01 restore changed",
                                            CALC_OK + "\n# r01-restore\n")
@@ -12899,7 +12907,8 @@ def r01_archive_changed_content_accept_or_restore(env):
     finally:
         _remove_hook(project2, hook2)
     H.check(failed2.code == "WF_PERSISTENCE_FAILED", "R01 restore：首次必须拒绝改写内容")
-    project2.git("reset", "--mixed", "HEAD^")
+    H.check(failed2.fact("head_untouched") is True,
+            f"R01 restore：真实 HEAD 必须未前移：{failed2.facts}")
     with open(project2.path("src", "calc.py"), "wb") as handle:
         handle.write(original)
     done2 = project2.wf("archive", "--task", task_id2, "--from-draft", decision2,
@@ -12909,13 +12918,14 @@ def r01_archive_changed_content_accept_or_restore(env):
                    original.decode("utf-8"), "R01 restore：最终提交必须是原授权内容")
     summaries.append("restore")
 
-    # extra 经独立提交恢复后完成归档；后续独立修改同路径不使旧违规复活
+    # extra 被拒后恢复原字节即可完成；后续独立修改同路径不使旧违规复活
     project3 = _bootstrap_ready_project(env, "r01-extra-recover")
     task_id3, _prd3, decision3 = _l01_task(project3, "R01 extra recover",
                                            CALC_OK + "\n# r01-extra-recover\n")
     _readme_task(project3, "R01 extra B")
     with open(project3.path("README.md"), "a", encoding="utf-8") as handle:
         handle.write("\nR01 extra README\n")
+    head3 = project3.git("rev-parse", "HEAD").stdout.strip()
     hook3 = _git_add_u_hook(project3)
     try:
         failed3 = project3.wf("archive", "--task", task_id3, "--from-draft", decision3,
@@ -12924,11 +12934,14 @@ def r01_archive_changed_content_accept_or_restore(env):
         _remove_hook(project3, hook3)
     H.check(failed3.code == "WF_COMMIT_NOT_AUTHORIZED",
             f"R01 extra recover：首次必须报越权：{failed3.text()[:800]}")
+    H.check("README.md" in (failed3.fact("extra") or []),
+            f"R01 extra recover：必须点名夹带的 README.md：{failed3.fact('extra')}")
+    H.expect_equal(project3.git("rev-parse", "HEAD").stdout.strip(), head3,
+                   "R01 extra recover：核验失败时真实 HEAD 不得前移")
     with open(project3.path("README.md"), "w", encoding="utf-8") as handle:
-        handle.write(project3.git("show", "HEAD^:README.md").stdout)
-    project3.git("add", "--", "README.md")
-    project3.git("commit", "-qm", "human restore README after extra")
-    done3 = project3.wf("archive", "--task", task_id3, expect=None)
+        handle.write(project3.git("show", "HEAD:README.md").stdout)
+    done3 = project3.wf("archive", "--task", task_id3, "--from-draft", decision3,
+                        "--quote", "确认收工", "--source", "human:tester", expect=None)
     H.expect_equal(done3.code, "WF_OK", f"R01 extra recover：恢复后归档应完成：{done3.text()[:800]}")
     with open(project3.path("README.md"), "a", encoding="utf-8") as handle:
         handle.write("\nR01 later independent README\n")
@@ -12944,8 +12957,10 @@ def r01_archive_changed_content_accept_or_restore(env):
     return "R01：" + "、".join(summaries) + " 均不重复业务提交"
 
 
+
 def r02_archive_extra_accept_by_human_attribution(env):
-    """R02：归档夹带未授权路径时重入被拒；接受额外路径须人签归属且动作/索引/幂等完整。"""
+    """R02：归档夹带未授权路径时在候选树核验被拒（HEAD 不前移、无坏提交可归属）；
+    恢复原字节后同一决定可完成，动作身份/索引/幂等一致。"""
     project = _bootstrap_ready_project(env, "r02-extra")
     task_id, _prd, decision = _l01_task(project, "R02 archive extra",
                                         CALC_OK + "\n# r02-extra\n")
@@ -12953,99 +12968,63 @@ def r02_archive_extra_accept_by_human_attribution(env):
     with open(project.path("README.md"), "a", encoding="utf-8") as handle:
         handle.write("\nR02 README\n")
     base = project.git("rev-parse", "HEAD").stdout.strip()
+    readme_head = project.git("show", "HEAD:README.md").stdout
+    index_before = _git_lines(project, "ls-files", "-s", "--", "README.md")
     hook = _git_add_u_hook(project)
     try:
         failed = project.wf("archive", "--task", task_id, "--from-draft", decision,
                             "--quote", "确认收工", "--source", "human:tester", expect=None)
+        still = project.wf("archive", "--task", task_id, "--from-draft", decision,
+                           "--quote", "确认收工", "--source", "human:tester", expect=None)
     finally:
         _remove_hook(project, hook)
     H.check(failed.code == "WF_COMMIT_NOT_AUTHORIZED",
             f"R02：首次必须报告越权：{failed.text()[:800]}")
     H.check("README.md" in (failed.fact("extra") or []),
             f"R02：必须点名 README.md：{failed.fact('extra')}")
-    bad = failed.fact("commit")
-    _assert_violation_status(project, "R02", task_id=task_id)
-    reentry = project.wf("archive", "--task", task_id, expect=None)
-    _assert_reentry_refused(reentry, "R02")
-
-    # 人签明确拒绝（choice=rejected）不能解除 extra；不污染归属记录
-    deny_rel = f".wf/.runtime/drafts/{task_id}/r02-deny.json"
-    _write_json(project, deny_rel, [{
-        "source": "human:tester", "at": "2026-12-29T00:00:00Z", "task": task_id,
-        "commit": bad, "subject": "拒绝归属", "choice": "rejected",
-        "reason": "不同意接受 README"}])
-    denied = project.wf("task-attribute", "--task", task_id, "--commit", bad,
-                        "--decision", deny_rel, expect=None)
-    H.check(denied.code != "WF_OK", f"R02：choice=rejected 必须拒绝：{denied.text()[:600]}")
-    still = project.wf("archive", "--task", task_id, expect=None)
-    _assert_reentry_refused(still, "R02：拒绝归属后")
-
-    # 不匹配 task/commit 的归属决定也不能写入
-    mismatch_rel = f".wf/.runtime/drafts/{task_id}/r02-mismatch.json"
-    _write_json(project, mismatch_rel, [{
-        "source": "human:tester", "at": "2026-12-29T00:00:00Z", "task": task_id,
-        "commit": base, "subject": "错误提交", "choice": "attributed",
-        "reason": "commit 不匹配"}])
-    mismatch = project.wf("task-attribute", "--task", task_id, "--commit", bad,
-                          "--decision", mismatch_rel, expect=None)
-    H.check(mismatch.code != "WF_OK", f"R02：commit 不匹配必须拒绝：{mismatch.text()[:600]}")
-
-    # 业务违规且活动任务记录尚未入 Git：干净克隆无该任务记录，重入仍不得声称完成
+    H.check(failed.fact("head_untouched") is True and failed.fact("head_moved") is False,
+            f"R02：核验失败时真实 HEAD 不得前移：{failed.facts}")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), base,
+                   "R02：候选被拒时真实 HEAD 不得前移")
+    H.check("README.md" not in _head_paths(project),
+            "R02：未授权路径不得进入 HEAD（没有坏提交可归属）")
+    H.check("M README.md" in project.git("status", "--porcelain", "--", "README.md").stdout,
+            "R02：工作树必须保留 hook 的改写")
+    H.expect_equal(_git_lines(project, "ls-files", "-s", "--", "README.md"), index_before,
+                   "R02：用户索引不得被改写")
+    # 同一个带夹带型 hook 的仓库再试一次：仍不得产生坏提交
+    H.check(still.code == "WF_COMMIT_NOT_AUTHORIZED",
+            f"R02：带 hook 重试必须仍按越权拒绝：{still.text()[:800]}")
+    H.check(still.fact("head_untouched") is True,
+            f"R02：重试被拒时真实 HEAD 不得前移：{still.facts}")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), base,
+                   "R02：重试被拒时真实 HEAD 不得前移")
+    # 干净克隆：候选与记录都未入库，克隆里没有该任务记录，不得声称完成
     clone = _clean_clone(project, "r02-extra-clone")
     H._deploy(clone)
     clone_status = clone.wf("status", "--task", task_id, expect=None)
-    clone_task_facts = clone_status.facts.get("task")
-    clone_has_violation = (isinstance(clone_task_facts, dict)
-                           and clone_task_facts.get("commit_violation"))
-    H.check(clone_status.code != "WF_OK"
-            and (clone_has_violation or clone_status.code == "WF_TARGET_COLLISION"),
-            f"R02：克隆对未入库活动记录只能查无记录或报违规：{clone_status.text()[:800]}")
-    clone_archive = clone.wf("archive", "--task", task_id, expect=None)
-    _assert_reentry_refused(clone_archive, "R02：干净克隆")
-
-    # 正例：机制预填骨架，人只填 source/reason，choice=attributed 由骨架固定
-    draft_rel = f".wf/.runtime/drafts/{task_id}/r02-attribute-draft.json"
-    draft = project.wf("task-attribute", "--task", task_id, "--commit", bad,
-                       "--draft", "--out", draft_rel)
-    attr_rel = draft.fact("written") or draft_rel
-    project.fill_draft(attr_rel, "确认接受该提交额外路径")
-    attr = project.wf("task-attribute", "--task", task_id, "--commit", bad,
-                      "--decision", attr_rel)
-    H.expect_equal(attr.code, "WF_OK", f"R02：人签归属应成功：{attr.text()[:800]}")
-    # 人签归属是已提交额外路径的定向范围确认，但旧 Check 仍未覆盖新交付面：
-    # gate/archive 必须要求重新 Check，不能借业务段已落地直接完成。
-    scope_gate = project.wf("gate", "--task", task_id, "--due", "before_archive", expect=None)
-    H.expect_equal(scope_gate.code, "WF_CHECK_STALE",
-                   f"R02：归属后旧 Check 必须按失效拒绝 gate：{scope_gate.text()[:800]}")
-    scope_blocked = project.wf("archive", "--task", task_id, expect=None)
-    _assert_reentry_refused(scope_blocked, "R02：归属后未重检")
-    H.expect_equal(scope_blocked.code, "WF_CHECK_STALE",
-                   f"R02：归属后未重检 archive 必须报检查失效：{scope_blocked.text()[:800]}")
-    checked = project.wf("task-check", "--task", task_id,
-                         "--self-review", "归属后重查")
-    H.expect_equal(checked.code, "WF_OK", f"R02：归属后重检应通过：{checked.text()[:800]}")
-    scope_gate = project.wf("gate", "--task", task_id, "--due", "before_archive", expect=None)
-    H.expect_equal(scope_gate.code, "WF_OK",
-                   f"R02：重检后 gate 应通过：{scope_gate.text()[:800]}")
-    done = project.wf("archive", "--task", task_id, expect=None)
-    H.expect_equal(done.code, "WF_OK", f"R02：重检后应可完成：{done.text()[:800]}")
+    H.check(clone_status.code != "WF_OK",
+            f"R02：克隆不得声称该任务可完成：{clone_status.text()[:800]}")
+    # 恢复 README 原字节 + 同一决定 → 完成且不重复业务提交
+    with open(project.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write(readme_head)
+    done = project.wf("archive", "--task", task_id, "--from-draft", decision,
+                      "--quote", "确认收工", "--source", "human:tester", expect=None)
+    H.expect_equal(done.code, "WF_OK", f"R02：恢复原字节后应可完成：{done.text()[:800]}")
     H.expect_equal((done.facts.get("archive_persisted") or {}).get("persisted"), True,
-                   "R02：显式接受后必须持久化")
+                   "R02：恢复后必须持久化")
     record_rel = _archived_record_rel(project, task_id)
     saved = _read_json(project, f"{record_rel}/task.json")
     H.expect_equal((saved.get("action") or {}).get("kind"), "task.archive",
                    "R02：最终 action.kind 必须是外层 task.archive")
     H.expect_equal((saved.get("action") or {}).get("state"), "done",
                    "R02：最终 action.state 必须 done")
-    H.check("R02 README" in project.git("show", "HEAD:README.md").stdout,
-            "R02：人显式接受的额外路径内容必须保留在历史中")
-    H.expect_equal(project.git("diff", "--cached", "--", "README.md").stdout, "",
-                   "R02：接受后不得遗留 README 反向暂存")
+    H.check("R02 README" not in project.git("show", "HEAD:README.md").stdout,
+            "R02：未被授权的额外路径内容不得进入历史")
     H.expect_equal(project.git("diff", "--", "README.md").stdout, "",
-                   "R02：接受后 README 索引与工作树应与 HEAD 一致")
+                   "R02：完成后 README 索引与工作树应与 HEAD 一致")
     H.expect_equal(len(_commits_with_subject(project, base, f"wf: complete {task_id}")), 1,
-                   "R02：接受额外路径不得重复业务提交")
-    # 已完成重入在原目录与干净克隆均幂等成功
+                   "R02：恢复后不得重复业务提交")
     again = project.wf("archive", "--task", task_id, expect=None)
     H.expect_equal(again.code, "WF_OK", f"R02：完成后重入应幂等：{again.text()[:800]}")
     H.expect_equal((again.facts.get("archive_persisted") or {}).get("persisted"), True,
@@ -13057,11 +13036,13 @@ def r02_archive_extra_accept_by_human_attribution(env):
                    f"R02：完成后的干净克隆重入应幂等：{done_clone_again.text()[:800]}")
     H.expect_equal((done_clone_again.facts.get("archive_persisted") or {}).get("persisted"), True,
                    "R02：完成后的干净克隆重入 persisted=true")
-    return "R02：拒绝/错配决定不解锁，显式归属后动作身份、索引、克隆幂等与提交集合一致"
+    return "R02：越权候选被拒且没有坏提交可归属，恢复原字节后同一决定完成，动作身份/索引/幂等一致"
+
 
 
 def l01_archive_record_commit_scope(env):
-    """L01：归档记录段提交夹带额外路径/改写固定内容时，干净克隆仍保持违规并可恢复。"""
+    """L01：归档记录段提交夹带额外路径/改写固定内容时在候选树核验被拒（HEAD 不前移）；
+    恢复固定记录内容后同一入口续做记录组，不重复业务提交。"""
     summaries = []
     # 记录段夹带 README
     project = _bootstrap_ready_project(env, "l01-extra")
@@ -13071,6 +13052,7 @@ def l01_archive_record_commit_scope(env):
     with open(project.path("README.md"), "a", encoding="utf-8") as handle:
         handle.write("\nL01 record README\n")
     base = project.git("rev-parse", "HEAD").stdout.strip()
+    readme_head = project.git("show", "HEAD:README.md").stdout
     hook = _git_add_u_hook(project, r"^\.wf/tasks/archive/")
     try:
         failed = project.wf("archive", "--task", task_id, "--from-draft", decision,
@@ -13083,20 +13065,19 @@ def l01_archive_record_commit_scope(env):
             f"L01 extra：故障必须在记录段：{failed.fact('stage')}")
     H.check("README.md" in (failed.fact("extra") or []),
             f"L01 extra：必须点名 README.md：{failed.fact('extra')}")
+    H.check(failed.fact("head_untouched") is True,
+            f"L01 extra：核验失败时真实 HEAD 不得前移：{failed.facts}")
     record_rel = _archived_record_rel(project, task_id)
-    H.check(f"{record_rel}/task.json" in _head_paths(project),
-            "L01 extra：记录组已进入 HEAD（违规提交保留）")
-    _assert_violation_status(project, "L01 extra", task_id=task_id)
-    reentry = project.wf("archive", "--task", task_id, expect=None)
-    _assert_reentry_refused(reentry, "L01 extra")
-    _assert_clone_archive_refused(project, "l01-extra-clone", task_id, "L01 extra")
-    project.git("reset", "--mixed", "HEAD~2")
+    H.check(f"{record_rel}/task.json" not in _head_paths(project),
+            "L01 extra：被拒的记录组不得进入 HEAD")
+    H.check("README.md" not in _head_paths(project),
+            "L01 extra：未授权 README 不得进入 HEAD")
+    with open(project.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write(readme_head)
     done = project.wf("archive", "--task", task_id, expect=None)
-    H.expect_equal(done.code, "WF_OK", f"L01 extra：人工回退后应可完成：{done.text()[:800]}")
+    H.expect_equal(done.code, "WF_OK", f"L01 extra：恢复后应可完成：{done.text()[:800]}")
     H.check("README.md" not in _head_paths(project),
             "L01 extra：最终记录提交不得包含未授权 README.md")
-    H.check("M README.md" in project.git("status", "--porcelain", "--", "README.md").stdout,
-            "L01 extra：另一任务的 README 工作树改动必须保留")
     H.expect_equal(len(_commits_with_subject(project, base, f"wf: complete {task_id}")), 1,
                    "L01 extra：恢复后不得重复业务提交")
     summaries.append("extra")
@@ -13105,7 +13086,6 @@ def l01_archive_record_commit_scope(env):
     project2 = _bootstrap_ready_project(env, "l01-changed")
     task_id2, _prd2, decision2 = _l01_task(project2, "L01 record changed",
                                            CALC_OK + "\n# l01-changed\n")
-    # 记录目录在首次归档前位于活动根；先记下将被固定的 prd.md 原字节
     active_rel2 = (project2.wf("status", "--task", task_id2).facts.get("task") or {}).get("directory")
     original_prd = open(project2.path(active_rel2, "prd.md"), "rb").read()
     base2 = project2.git("rev-parse", "HEAD").stdout.strip()
@@ -13129,12 +13109,15 @@ def l01_archive_record_commit_scope(env):
             f"L01 changed：故障必须在记录段：{failed2.fact('stage')}")
     H.check(any(str(item).endswith("/prd.md") for item in failed2.fact("changed") or []),
             f"L01 changed：必须点名 prd.md：{failed2.fact('changed')}")
-    _assert_violation_status(project2, "L01 changed", task_id=task_id2)
-    reentry2 = project2.wf("archive", "--task", task_id2, expect=None)
-    _assert_reentry_refused(reentry2, "L01 changed")
-    _assert_clone_archive_refused(project2, "l01-changed-clone", task_id2, "L01 changed")
+    H.check(failed2.fact("head_untouched") is True,
+            f"L01 changed：核验失败时真实 HEAD 不得前移：{failed2.facts}")
     record_rel2 = _archived_record_rel(project2, task_id2)
-    project2.git("reset", "--mixed", "HEAD~2")
+    H.check(f"{record_rel2}/prd.md" not in _head_paths(project2),
+            "L01 changed：被改写的记录组不得进入 HEAD")
+    # 改写后的工作树不能被重新绑定成新身份：重入按固定内容摘要拒绝
+    blocked = project2.wf("archive", "--task", task_id2, expect=None)
+    H.check(blocked.code == "WF_RECORD_INVALID",
+            f"L01 changed：不得用改写后的工作树内容重新绑定：{blocked.text()[:800]}")
     with open(project2.path(record_rel2, "prd.md"), "wb") as handle:
         handle.write(original_prd)
     done2 = project2.wf("archive", "--task", task_id2, expect=None)
@@ -13144,11 +13127,13 @@ def l01_archive_record_commit_scope(env):
     H.expect_equal(len(_commits_with_subject(project2, base2, f"wf: complete {task_id2}")), 1,
                    "L01 changed：恢复后不得重复业务提交")
     summaries.append("changed")
-    return "L01：" + "、".join(summaries) + " 的记录段违规在原目录与干净克隆都保持并拒绝完成"
+    return "L01：" + "、".join(summaries) + " 的记录段候选被拒且 HEAD 不前移，恢复固定内容后续做收口"
+
 
 
 def x01_run_terminate_commit_scope(env):
-    """X01：run terminate 结案提交夹带未授权路径时，原目录与干净克隆都拒绝完成。"""
+    """X01：run terminate 结案提交夹带未授权路径时在候选树核验被拒（HEAD 不前移）；
+    恢复原字节后同一计划可完成且不重复结案提交。"""
     project = _bootstrap_ready_project(env, "x01")
     run_id = _create_instance(project)
     project.wf("run", "advance", "--run", run_id)
@@ -13160,6 +13145,7 @@ def x01_run_terminate_commit_scope(env):
     with open(project.path("README.md"), "a", encoding="utf-8") as handle:
         handle.write("\nX01 terminate README\n")
     base = project.git("rev-parse", "HEAD").stdout.strip()
+    readme_head = project.git("show", "HEAD:README.md").stdout
     hook = _git_add_u_hook(project, r"^\.wf/workflow-runs/")
     try:
         failed = project.wf("run", "terminate", "--run", run_id, "--plan", plan, expect=None)
@@ -13170,33 +13156,28 @@ def x01_run_terminate_commit_scope(env):
     failure = failed.fact("commit_failure") or {}
     H.check("README.md" in (failure.get("extra") or []),
             f"X01：必须点名 README.md：{failure}")
-    H.check("README.md" in _head_paths(project), "X01：真实结案提交必须保留额外路径")
-    _assert_violation_status(project, "X01", run_id=run_id)
-    before = project.git("rev-parse", "HEAD").stdout.strip()
-    reentry = project.wf("run", "terminate", "--run", run_id, "--plan", plan, expect=None)
-    _assert_reentry_refused(reentry, "X01")
-    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), before,
-                   "X01：重入拒绝不得新增提交")
-    x01_clone = _assert_clone_run_refused(project, "x01-clone", run_id, "X01")
-    clone_term = x01_clone.wf("run", "terminate", "--run", run_id, expect=None)
-    _assert_reentry_refused(clone_term, "X01：干净克隆原 terminate 入口")
-    H.check(clone_term.code in ("WF_PERSISTENCE_FAILED", "WF_COMMIT_NOT_AUTHORIZED"),
-            f"X01：克隆 terminate 必须按违规拒绝而非其它失败：{clone_term.text()[:800]}")
-    project.git("reset", "--mixed", "HEAD^")
+    H.check(failure.get("head_untouched") is True and failure.get("head_moved") is False,
+            f"X01：核验失败时真实 HEAD 不得前移：{failure}")
+    H.expect_equal(_commits_with_subject(project, base, f"wf: run terminate {run_id}"), [],
+                   "X01：候选被拒时不得产生结案提交")
+    H.check("README.md" not in _head_paths(project),
+            "X01：未授权 README 不得进入 HEAD")
+    with open(project.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write(readme_head)
     done = project.wf("run", "terminate", "--run", run_id, "--plan", plan, expect=None)
-    H.expect_equal(done.code, "WF_OK", f"X01：人工回退后应可完成：{done.text()[:800]}")
+    H.expect_equal(done.code, "WF_OK", f"X01：恢复后应可完成：{done.text()[:800]}")
     H.expect_equal(done.fact("persisted"), True, "X01：恢复后必须完整持久化")
     H.check("README.md" not in _head_paths(project),
             "X01：最终结案提交不得包含未授权 README.md")
-    H.check("M README.md" in project.git("status", "--porcelain", "--", "README.md").stdout,
-            "X01：另一任务的 README 工作树改动必须保留")
     H.expect_equal(len(_commits_with_subject(project, base, f"wf: run terminate {run_id}")), 1,
                    "X01：恢复后不得重复结案提交")
-    return "X01：run terminate 结案提交越权在原目录与干净克隆都保持违规，人工回退后恢复"
+    return "X01：run terminate 越权候选被拒且 HEAD 不前移，恢复原字节后同一计划完成"
+
 
 
 def x02_abandon_record_commit_scope(env):
-    """X02：task-abandon 记录段提交夹带未授权路径时，干净克隆仍保持违规并可恢复。"""
+    """X02：task-abandon 记录段提交夹带未授权路径时在候选树核验被拒（HEAD 不前移）；
+    恢复原字节后同一决定可完成，改动段与记录段各一次提交。"""
     project = _bootstrap_ready_project(env, "x02")
     task_id, _prd, _decision = _n03_task(project, "X02 abandon record", "x02")
     _readme_task(project, "X02 abandon record B")
@@ -13204,6 +13185,7 @@ def x02_abandon_record_commit_scope(env):
         handle.write("\nX02 abandon README\n")
     dec_rel, disp_rel = _r01_abandon_files(project, task_id)
     base = project.git("rev-parse", "HEAD").stdout.strip()
+    readme_head = project.git("show", "HEAD:README.md").stdout
     hook = _git_add_u_hook(project, r"^\.wf/tasks/archive/")
     try:
         failed = project.wf("task-abandon", "--task", task_id, "--decision", dec_rel,
@@ -13216,56 +13198,22 @@ def x02_abandon_record_commit_scope(env):
             f"X02：故障必须在记录段：{failed.fact('stage')}")
     H.check("README.md" in (failed.fact("extra") or []),
             f"X02：必须点名 README.md：{failed.fact('extra')}")
-    _assert_violation_status(project, "X02", task_id=task_id)
-    reentry = project.wf("task-abandon", "--task", task_id, "--decision", dec_rel,
-                         "--disposition", disp_rel, expect=None)
-    _assert_reentry_refused(reentry, "X02")
-    clone = _clean_clone(project, "x02-clone")
-    H._deploy(clone)
-    view = clone.wf("status", "--task", task_id)
-    H.check((view.facts.get("task") or {}).get("commit_violation"),
-            f"X02：干净克隆必须保留违规事实：{view.text()[:1200]}")
-    clone_reentry = clone.wf("task-abandon", "--task", task_id, expect=None)
-    _assert_reentry_refused(clone_reentry, "X02：干净克隆原操作续做")
-    H.check(clone_reentry.code in ("WF_COMMIT_NOT_AUTHORIZED", "WF_PERSISTENCE_FAILED"),
-            f"X02：克隆重入必须按违规拒绝而非缺文件：{clone_reentry.text()[:800]}")
-    project.git("reset", "--mixed", "HEAD~2")
+    H.check(failed.fact("head_untouched") is True,
+            f"X02：核验失败时真实 HEAD 不得前移：{failed.facts}")
+    H.check("README.md" not in _head_paths(project),
+            "X02：未授权 README 不得进入 HEAD")
+    with open(project.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write(readme_head)
     done = project.wf("task-abandon", "--task", task_id, "--decision", dec_rel,
                       "--disposition", disp_rel, expect=None)
-    H.expect_equal(done.code, "WF_OK", f"X02：人工回退后应可完成：{done.text()[:800]}")
+    H.expect_equal(done.code, "WF_OK", f"X02：恢复后应可完成：{done.text()[:800]}")
     H.check("README.md" not in _head_paths(project),
             "X02：最终记录提交不得包含未授权 README.md")
-    H.check("M README.md" in project.git("status", "--porcelain", "--", "README.md").stdout,
-            "X02：另一任务的 README 工作树改动必须保留")
     H.expect_equal(len(_commits_with_subject(project, base, f"wf: abandon {task_id}")), 2,
                    "X02：恢复后应恰好改动段与记录段各一次提交")
-
-    # 处置形态 2：记录段夹带路径由人独立提交恢复原字节（不 reset 坏提交）后可收口
-    project2 = _bootstrap_ready_project(env, "x02-restore")
-    task_id2, _prd2, _dec2 = _n03_task(project2, "X02 abandon restore", "x02r")
-    _readme_task(project2, "X02 restore B")
-    with open(project2.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nX02 restore README\n")
-    dec2, disp2 = _r01_abandon_files(project2, task_id2)
-    hook2 = _git_add_u_hook(project2, r"^\.wf/tasks/archive/")
-    try:
-        failed2 = project2.wf("task-abandon", "--task", task_id2, "--decision", dec2,
-                              "--disposition", disp2, expect=None)
-    finally:
-        _remove_hook(project2, hook2)
-    H.check(failed2.code == "WF_COMMIT_NOT_AUTHORIZED",
-            f"X02 restore：首次必须报告越权：{failed2.text()[:800]}")
-    with open(project2.path("README.md"), "w", encoding="utf-8") as handle:
-        handle.write(project2.git("show", "HEAD~2:README.md").stdout)
-    project2.git("add", "--", "README.md")
-    project2.git("commit", "-qm", "human restore README after abandon record")
-    restored = project2.wf("task-abandon", "--task", task_id2, expect=None)
-    H.expect_equal(restored.code, "WF_OK",
-                   f"X02 restore：恢复原字节后原操作应可收口：{restored.text()[:800]}")
-    H.expect_equal(project2.wf("status", "--task", task_id2).fact("task").get("terminal"),
-                   "abnormal", "X02 restore：终态必须保持异常归档")
-    return "X02：task-abandon 记录段越权在原目录与克隆保持违规，回退或恢复提交均可收口"
-
+    H.expect_equal(project.wf("status", "--task", task_id).fact("task").get("terminal"),
+                   "abnormal", "X02：终态必须保持异常归档")
+    return "X02：task-abandon 记录段越权候选被拒且 HEAD 不前移，恢复原字节后完成"
 
 
 def _archive_record_rewrite_hook(project):
@@ -13281,25 +13229,26 @@ def _archive_record_rewrite_hook(project):
     return hook
 
 
+
 def x03_task_record_identity_and_message(env):
-    """X03：任务记录主文件被改写或提交标题变化时，已发现违规在原目录与干净克隆都不消失。"""
+    """X03：记录段 task.json 被改写/夹带路径时在候选树核验被拒（HEAD 不前移）；
+    格式层换行可规范重写，语义改写按固定摘要拒绝，恢复原字节后可收口；提交标题被加工不改变内容身份。"""
     summaries = []
     # 1) archive / task-abandon 的 task.json 被 pre-commit 追加换行（JSON 仍可解析）
     for kind in ("archive", "abandon"):
         project = _bootstrap_ready_project(env, f"x03-{kind}")
-        task_id, _prd, decision = _l01_task(
-            project, f"X03 {kind} task.json", CALC_OK + f"\n# {kind}-json\n")
+        task_id, _prd, decision = _l01_task(project, f"X03 {kind} task.json",
+                                            CALC_OK + f"\n# {kind}-json\n")
         if kind == "abandon":
             dec_rel, disp_rel = _r01_abandon_files(project, task_id)
             args = ("task-abandon", "--task", task_id, "--decision", dec_rel,
                     "--disposition", disp_rel)
-            bare_args = ("task-abandon", "--task", task_id)
-            resume_args = bare_args
+            resume_args = args
         else:
             args = ("archive", "--task", task_id, "--from-draft", decision,
                     "--quote", "确认收工", "--source", "human:tester")
-            bare_args = ("archive", "--task", task_id)
-            resume_args = bare_args
+            resume_args = ("archive", "--task", task_id)
+        base = project.git("rev-parse", "HEAD").stdout.strip()
         hook = _archive_record_rewrite_hook(project)
         try:
             failed = project.wf(*args, expect=None)
@@ -13309,253 +13258,93 @@ def x03_task_record_identity_and_message(env):
                 f"X03 {kind}：task.json 改写首次必须失败：{failed.text()[:800]}")
         H.check(any(str(item).endswith("/task.json") for item in failed.fact("changed") or []),
                 f"X03 {kind}：首次必须点名 task.json：{failed.fact('changed')}")
-        _assert_violation_status(project, f"X03 {kind}", task_id=task_id)
-        reentry = project.wf(*bare_args, expect=None)
-        _assert_reentry_refused(reentry, f"X03 {kind}")
-        H.check(reentry.code in ("WF_PERSISTENCE_FAILED", "WF_COMMIT_NOT_AUTHORIZED"),
-                f"X03 {kind}：重入必须按违规拒绝：{reentry.text()[:800]}")
-        clone = _clean_clone(project, f"x03-{kind}-clone")
-        H._deploy(clone)
-        cview = clone.wf("status", "--task", task_id)
-        H.check((cview.facts.get("task") or {}).get("commit_violation"),
-                f"X03 {kind}：干净克隆必须保留 task.json 违规：{cview.text()[:800]}")
-        creentry = clone.wf(*bare_args, expect=None)
-        _assert_reentry_refused(creentry, f"X03 {kind} 克隆")
-        H.check(creentry.code in ("WF_PERSISTENCE_FAILED", "WF_COMMIT_NOT_AUTHORIZED"),
-                f"X03 {kind}：克隆重入必须按违规拒绝：{creentry.text()[:800]}")
-        # 人回退坏记录提交，工作树记录续做收口（task.json 由入口规范重写）
-        project.git("reset", "--mixed", "HEAD~2")
+        H.check(failed.fact("head_untouched") is True,
+                f"X03 {kind}：候选被拒时真实 HEAD 不得前移：{failed.facts}")
+        record_rel = _archived_record_rel(project, task_id)
+        H.check(f"{record_rel}/task.json" not in _head_paths(project),
+                f"X03 {kind}：被改写的记录不得进入 HEAD")
+        # 格式层尾部换行由入口规范重写：去掉 hook 后同一入口可续做
         done = project.wf(*resume_args, expect=None)
-        H.expect_equal(done.code, "WF_OK", f"X03 {kind}：回退后应可完成：{done.text()[:800]}")
+        H.expect_equal(done.code, "WF_OK", f"X03 {kind}：去 hook 后应可完成：{done.text()[:800]}")
         after = project.wf("status", "--task", task_id)
         H.check(not ((after.facts.get("task") or {}).get("commit_violation")),
-                f"X03 {kind}：完成后不得残留违规")
+                f"X03 {kind}：完成后不得残留违规：{after.text()[:800]}")
         summaries.append(kind)
 
-    # 2) 提交标题被 commit-msg 加前缀，记录段 extra 仍保持违规身份
-    project2 = _bootstrap_ready_project(env, "x03-msg")
-    task_id2, _prd2, decision2 = _l01_task(project2, "X03 task msg",
-                                           CALC_OK + "\n# msg\n")
-    _readme_task(project2, "X03 msg B")
-    with open(project2.path("README.md"), "a", encoding="utf-8") as handle:
+    # 2) 记录段 task.json 被语义改写：按固定摘要拒绝，恢复原字节后才可收口
+    project2 = _bootstrap_ready_project(env, "x03-semantic")
+    task_id2, _prd2, decision2 = _l01_task(project2, "X03 semantic rewrite",
+                                           CALC_OK + "\n# x03-semantic\n")
+    base2 = project2.git("rev-parse", "HEAD").stdout.strip()
+    hook2 = _archive_semantic_rewrite_hook(project2)
+    try:
+        failed2 = project2.wf("archive", "--task", task_id2, "--from-draft", decision2,
+                              "--quote", "确认收工", "--source", "human:tester", expect=None)
+    finally:
+        _remove_hook(project2, hook2)
+    H.check(failed2.code == "WF_PERSISTENCE_FAILED",
+            f"X03 semantic：首次必须报告改写：{failed2.text()[:800]}")
+    H.check(failed2.fact("head_untouched") is True,
+            f"X03 semantic：候选被拒时真实 HEAD 不得前移：{failed2.facts}")
+    record_rel2 = _archived_record_rel(project2, task_id2)
+    H.check(f"{record_rel2}/task.json" not in _head_paths(project2),
+            "X03 semantic：被改写的记录不得进入 HEAD")
+    blocked = project2.wf("archive", "--task", task_id2, expect=None)
+    H.check(blocked.code == "WF_RECORD_INVALID",
+            f"X03 semantic：不得用改写后的工作树内容重新绑定：{blocked.text()[:800]}")
+    # 恢复被 hook 改写的字段（check.result）后，固定内容摘要重新成立
+    record_path2 = project2.path(record_rel2, "task.json")
+    with open(record_path2, encoding="utf-8") as handle:
+        data2 = json.load(handle)
+    H.check((data2.get("check") or {}).get("result") != "pass",
+            "X03 semantic：夹具必须让 hook 真的改写了记录内容")
+    data2["check"]["result"] = "pass"
+    with open(record_path2, "w", encoding="utf-8") as handle:
+        json.dump(data2, handle, ensure_ascii=False, sort_keys=True, indent=2)
+        handle.write("\n")
+    done2 = project2.wf("archive", "--task", task_id2, expect=None)
+    H.expect_equal(done2.code, "WF_OK", f"X03 semantic：恢复原字节后应可完成：{done2.text()[:800]}")
+    final2 = _read_json(project2, f"{record_rel2}/task.json")
+    H.expect_equal((final2.get("check") or {}).get("result"), "pass",
+                   "X03 semantic：最终记录必须是被批准的原内容")
+    summaries.append("semantic")
+
+    # 3) 提交标题被 commit-msg 加前缀不改变内容身份；夹带路径仍被拒
+    project3 = _bootstrap_ready_project(env, "x03-msg")
+    task_id3, _prd3, decision3 = _l01_task(project3, "X03 task msg",
+                                           CALC_OK + "\n# x03-msg\n")
+    _readme_task(project3, "X03 msg B")
+    with open(project3.path("README.md"), "a", encoding="utf-8") as handle:
         handle.write("\nX03 msg README\n")
-    pre = project2.path(".git", "hooks", "pre-commit")
+    readme_head = project3.git("show", "HEAD:README.md").stdout
+    pre = project3.path(".git", "hooks", "pre-commit")
     with open(pre, "w", encoding="utf-8") as handle:
         handle.write("#!/bin/sh\n"
                      "if git diff --cached --name-only | grep -q '^\\.wf/tasks/archive/';"
                      " then git add -u; fi\nexit 0\n")
     os.chmod(pre, 0o755)
-    msg_hook = project2.path(".git", "hooks", "commit-msg")
+    msg_hook = project3.path(".git", "hooks", "commit-msg")
     with open(msg_hook, "w", encoding="utf-8") as handle:
         handle.write("#!/bin/sh\nsed -i '1s/^/[ticket] /' \"$1\"\nexit 0\n")
     os.chmod(msg_hook, 0o755)
     try:
-        failed2 = project2.wf("archive", "--task", task_id2, "--from-draft", decision2,
+        failed3 = project3.wf("archive", "--task", task_id3, "--from-draft", decision3,
                               "--quote", "确认收工", "--source", "human:tester", expect=None)
     finally:
-        _remove_hook(project2, pre)
-        _remove_hook(project2, msg_hook)
-    H.check(failed2.code == "WF_COMMIT_NOT_AUTHORIZED",
-            f"X03 msg：首次必须报告越权：{failed2.text()[:800]}")
-    _assert_violation_status(project2, "X03 msg", task_id=task_id2)
-    reentry2 = project2.wf("archive", "--task", task_id2, expect=None)
-    _assert_reentry_refused(reentry2, "X03 msg")
-    _assert_clone_archive_refused(project2, "x03-msg-clone", task_id2, "X03 msg")
-    project2.git("reset", "--mixed", "HEAD~2")
-    done2 = project2.wf("archive", "--task", task_id2, expect=None)
-    H.expect_equal(done2.code, "WF_OK", f"X03 msg：人工回退后应可完成：{done2.text()[:800]}")
-    # 3) 记录段首次失败后其他提交介入，再续做夹带路径/改写主记录：违规仍可定位
-    for retry_kind in ("extra", "json", "semantic"):
-        project3 = _bootstrap_ready_project(env, f"x03-retry-{retry_kind}")
-        task_id3, _prd3, decision3 = _l01_task(
-            project3, f"X03 retry {retry_kind}", CALC_OK + f"\n# retry-{retry_kind}\n")
-        first_hook = project3.path(".git", "hooks", "pre-commit")
-        with open(first_hook, "w", encoding="utf-8") as handle:
-            handle.write("#!/bin/sh\n"
-                         "if git diff --cached --name-only | grep -q '^\\.wf/tasks/archive/';"
-                         " then exit 1; fi\nexit 0\n")
-        os.chmod(first_hook, 0o755)
-        try:
-            first = project3.wf("archive", "--task", task_id3, "--from-draft", decision3,
-                                "--quote", "确认收工", "--source", "human:tester", expect=None)
-        finally:
-            _remove_hook(project3, first_hook)
-        H.check(first.code == "WF_PERSISTENCE_FAILED" and first.fact("stage") == "archive.record",
-                f"X03 retry {retry_kind}：首次记录段必须失败：{first.text()[:800]}")
-        with open(project3.path("README.md"), "a", encoding="utf-8") as handle:
-            handle.write(f"\nX03 retry {retry_kind} README\n")
-        with open(project3.path("notes.txt"), "w", encoding="utf-8") as handle:
-            handle.write("intervening commit\n")
-        project3.git("add", "notes.txt")
-        project3.git("commit", "-qm", "other task commit between record attempts")
-        if retry_kind == "json":
-            resume_hook = _archive_record_rewrite_hook(project3)
-        elif retry_kind == "semantic":
-            resume_hook = _archive_semantic_rewrite_hook(project3)
-        else:
-            resume_hook = _git_add_u_hook(project3, r"^\.wf/tasks/archive/")
-        try:
-            bad = project3.wf("archive", "--task", task_id3, expect=None)
-        finally:
-            _remove_hook(project3, resume_hook)
-        H.check(bad.code in ("WF_COMMIT_NOT_AUTHORIZED", "WF_PERSISTENCE_FAILED"),
-                f"X03 retry {retry_kind}：续做违规必须当场拒绝：{bad.text()[:800]}")
-        if retry_kind == "extra":
-            # 普通后续修改同一路径（未恢复原字节）不得解除记录段违规
-            with open(project3.path("README.md"), "a", encoding="utf-8") as handle:
-                handle.write("\nUNRELATED LATER EDIT\n")
-            project3.git("add", "README.md")
-            project3.git("commit", "-qm", "unrelated later README change")
-        _assert_violation_status(project3, f"X03 retry {retry_kind}", task_id=task_id3)
-        clone3 = _clean_clone(project3, f"x03-retry-{retry_kind}-clone")
-        H._deploy(clone3)
-        cview3 = clone3.wf("status", "--task", task_id3)
-        H.check((cview3.facts.get("task") or {}).get("commit_violation"),
-                f"X03 retry {retry_kind}：克隆必须保留介入后的违规：{cview3.text()[:800]}")
-        creentry3 = clone3.wf("archive", "--task", task_id3, expect=None)
-        _assert_reentry_refused(creentry3, f"X03 retry {retry_kind} 克隆")
-        H.check(creentry3.code in ("WF_COMMIT_NOT_AUTHORIZED", "WF_PERSISTENCE_FAILED"),
-                f"X03 retry {retry_kind}：克隆重入必须按违规拒绝：{creentry3.text()[:800]}")
-        project3.git("reset", "--mixed", "HEAD~3" if retry_kind == "extra" else "HEAD~2")
-        with open(project3.path("README.md"), "w", encoding="utf-8") as handle:
-            handle.write(project3.git("show", "HEAD:README.md").stdout)
-        if retry_kind == "semantic":
-            blocked3 = project3.wf("archive", "--task", task_id3, expect=None)
-            H.expect_equal(blocked3.code, "WF_RECORD_INVALID",
-                           f"X03 retry semantic：续做不得用改写后的工作树内容重新绑定："
-                           f"{blocked3.text()[:800]}")
-            # 主记录被 hook 改写后不能靠当前内容重新绑定：按违规事实固定的原内容身份恢复。
-            record_rel3 = _archived_record_rel(project3, task_id3) + "/task.json"
-            with open(project3.path(record_rel3), encoding="utf-8") as handle:
-                record_data3 = json.load(handle)
-            expected_id3 = (((record_data3.get("record_violation") or {})
-                             .get("expected") or {}).get(record_rel3))
-            H.check(isinstance(expected_id3, str) and expected_id3,
-                    f"X03 retry semantic：违规事实必须固定原记录内容身份："
-                    f"{record_data3.get('record_violation')}")
-            raw3 = subprocess.run(["git", "cat-file", "blob", expected_id3.split(":", 1)[-1]],
-                                  cwd=project3.root, capture_output=True).stdout
-            with open(project3.path(record_rel3), "wb") as handle:
-                handle.write(raw3)
-        done3 = project3.wf("archive", "--task", task_id3, expect=None)
-        H.expect_equal(done3.code, "WF_OK",
-                       f"X03 retry {retry_kind}：回退并恢复后应可完成：{done3.text()[:800]}")
-        summaries.append(f"retry-{retry_kind}")
-
-    # 4) 记录段 extra 由人独立提交恢复原字节（不 reset 坏提交）：原操作可收口
-    project4 = _bootstrap_ready_project(env, "x03-restore")
-    task_id4, _prd4, decision4 = _l01_task(project4, "X03 record restore",
-                                           CALC_OK + "\n# record-restore\n")
-    _readme_task(project4, "X03 restore B")
-    with open(project4.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nX03 restore README\n")
-    hook4 = _git_add_u_hook(project4, r"^\.wf/tasks/archive/")
-    try:
-        failed4 = project4.wf("archive", "--task", task_id4, "--from-draft", decision4,
-                              "--quote", "确认收工", "--source", "human:tester", expect=None)
-    finally:
-        _remove_hook(project4, hook4)
-    H.check(failed4.code == "WF_COMMIT_NOT_AUTHORIZED",
-            f"X03 restore：首次必须报越权：{failed4.text()[:800]}")
-    with open(project4.path("README.md"), "w", encoding="utf-8") as handle:
-        handle.write(project4.git("show", "HEAD~2:README.md").stdout)
-    project4.git("add", "--", "README.md")
-    project4.git("commit", "-qm", "human restore README after record extra")
-    restored = project4.wf("archive", "--task", task_id4, expect=None)
-    H.expect_equal(restored.code, "WF_OK",
-                   f"X03 restore：恢复原字节后原操作应可收口：{restored.text()[:800]}")
-    H.expect_equal((restored.facts.get("archive_persisted") or {}).get("persisted"), True,
-                   "X03 restore：记录组必须持久化")
-    # 恢复之后另一任务的合法交付改动同一路径，不得让已处置的旧违规复活。
-    later_task = _readme_task(project4, "X03 restore later legitimate")
-    with open(project4.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nX03 later legitimate README\n")
-    project4.wf("task-check", "--task", later_task, "--self-review", "README 更新")
-    H.archive(project4, later_task)
-    after_later = project4.wf("status", "--task", task_id4)
-    H.check(not ((after_later.facts.get("task") or {}).get("commit_violation")),
-            f"X03 restore：后续合法交付不得让旧违规复活：{after_later.text()[:800]}")
-    again4 = project4.wf("archive", "--task", task_id4, expect=None)
-    H.expect_equal(again4.code, "WF_OK",
-                   f"X03 restore：后续合法交付后原任务仍应保持已处置：{again4.text()[:800]}")
-    summaries.append("record-restore")
-
-    # 5) 记录段 hook 新增授权外文件：人删除该文件恢复父树“路径不存在”后可收口
-    project5 = _bootstrap_ready_project(env, "x03-newfile")
-    task_id5, _prd5, decision5 = _l01_task(project5, "X03 record new file",
-                                           CALC_OK + "\n# record-newfile\n")
-    hook5 = project5.path(".git", "hooks", "pre-commit")
-    with open(hook5, "w", encoding="utf-8") as handle:
-        handle.write("#!/bin/sh\n"
-                     "git diff --cached --name-only | grep -q '^\\.wf/tasks/archive/' || exit 0\n"
-                     "printf 'report generated by local hook\\n' > lint-report.txt\n"
-                     "git add -- lint-report.txt\nexit 0\n")
-    os.chmod(hook5, 0o755)
-    try:
-        failed5 = project5.wf("archive", "--task", task_id5, "--from-draft", decision5,
-                              "--quote", "确认收工", "--source", "human:tester", expect=None)
-    finally:
-        _remove_hook(project5, hook5)
-    H.check(failed5.code == "WF_COMMIT_NOT_AUTHORIZED"
-            and "lint-report.txt" in (failed5.fact("extra") or []),
-            f"X03 newfile：首次必须点名新增文件：{failed5.text()[:800]}")
-    project5.git("rm", "--", "lint-report.txt")
-    project5.git("commit", "-qm", "remove generated lint report")
-    view5 = project5.wf("status", "--task", task_id5)
-    H.check(not ((view5.facts.get("task") or {}).get("commit_violation")),
-            f"X03 newfile：删除新文件恢复父树后不得再报违规：{view5.text()[:800]}")
-    clone5 = _clean_clone(project5, "x03-newfile-clone")
-    H._deploy(clone5)
-    cview5 = clone5.wf("status", "--task", task_id5)
-    H.check(not ((cview5.facts.get("task") or {}).get("commit_violation")),
-            f"X03 newfile：克隆也必须识别已恢复：{cview5.text()[:800]}")
-    done5 = project5.wf("archive", "--task", task_id5, expect=None)
-    H.expect_equal(done5.code, "WF_OK",
-                   f"X03 newfile：恢复后应可收口：{done5.text()[:800]}")
-    summaries.append("record-newfile-restore")
-
-    # 6) 放弃记录段被 hook 语义改写：回退后重入不得用改写后的工作树内容重新绑定
-    project6 = _bootstrap_ready_project(env, "x03-abandon-semantic")
-    task_id6, _prd6, _dec6 = _n03_task(project6, "X03 abandon semantic",
-                                       "x03-abandon-sem")
-    dec6, disp6 = _r01_abandon_files(project6, task_id6)
-    hook6 = _archive_semantic_rewrite_hook(project6)
-    try:
-        failed6 = project6.wf("task-abandon", "--task", task_id6, "--decision", dec6,
-                              "--disposition", disp6, expect=None)
-    finally:
-        _remove_hook(project6, hook6)
-    H.check(failed6.code == "WF_PERSISTENCE_FAILED"
-            and any(str(item).endswith("/task.json") for item in failed6.fact("changed") or []),
-            f"X03 abandon semantic：首次必须点名 task.json 改写：{failed6.text()[:800]}")
-    project6.git("reset", "--mixed", "HEAD~2")
-    head_before6 = project6.git("rev-parse", "HEAD").stdout.strip()
-    blocked6 = project6.wf("task-abandon", "--task", task_id6, expect=None)
-    H.expect_equal(blocked6.code, "WF_RECORD_INVALID",
-                   f"X03 abandon semantic：续做不得用改写后的工作树内容重新绑定："
-                   f"{blocked6.text()[:800]}")
-    H.expect_equal(project6.git("rev-parse", "HEAD").stdout.strip(), head_before6,
-                   "X03 abandon semantic：拒绝时不得前移 HEAD")
-    record_rel6 = _archived_record_rel(project6, task_id6) + "/task.json"
-    with open(project6.path(record_rel6), encoding="utf-8") as handle:
-        record_data6 = json.load(handle)
-    expected6 = (((record_data6.get("record_violation") or {}).get("expected") or {})
-                 .get(record_rel6))
-    H.check(isinstance(expected6, str) and expected6,
-            f"X03 abandon semantic：违规事实必须固定原记录内容身份："
-            f"{record_data6.get('record_violation')}")
-    raw6 = subprocess.run(["git", "cat-file", "blob", expected6.split(":", 1)[-1]],
-                          cwd=project6.root, capture_output=True).stdout
-    with open(project6.path(record_rel6), "wb") as handle:
-        handle.write(raw6)
-    done6 = project6.wf("task-abandon", "--task", task_id6, expect=None)
-    H.expect_equal(done6.code, "WF_OK",
-                   f"X03 abandon semantic：恢复原记录字节后应可完成：{done6.text()[:800]}")
-    final6 = json.loads(project6.git("show", f"HEAD:{record_rel6}").stdout)
-    H.expect_equal((final6.get("check") or {}).get("result"), "pass",
-                   "X03 abandon semantic：最终 HEAD 的 Check 内容必须是原值")
-    summaries.append("abandon-semantic-restore")
-    return "X03：task.json 改写、标题变化、介入续做与新增文件恢复均按真实恢复判定"
+        _remove_hook(project3, pre)
+    H.check(failed3.code == "WF_COMMIT_NOT_AUTHORIZED",
+            f"X03 msg：夹带路径仍必须报越权：{failed3.text()[:800]}")
+    H.check(failed3.fact("head_untouched") is True,
+            f"X03 msg：候选被拒时真实 HEAD 不得前移：{failed3.facts}")
+    with open(project3.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write(readme_head)
+    done3 = project3.wf("archive", "--task", task_id3, expect=None)
+    H.expect_equal(done3.code, "WF_OK", f"X03 msg：恢复后应可完成：{done3.text()[:800]}")
+    subject = project3.git("log", "-1", "--format=%s").stdout.strip()
+    H.check(subject.startswith("[ticket] "),
+            f"X03 msg：commit-msg 前缀加工必须照常生效：{subject!r}")
+    summaries.append("msg-prefix")
+    return "X03：" + "、".join(summaries) + " 的记录段候选被拒且 HEAD 不前移，恢复后收口"
 
 
 def _archive_semantic_rewrite_hook(project):
@@ -13609,8 +13398,10 @@ def _run_json_rewrite_hook(project, run_id):
     return hook
 
 
+
 def x04_run_record_identity_and_message(env):
-    """X04：实例主记录改写或 close-token 消息行被删时，finish/terminate 不得重入或克隆完成。"""
+    """X04：实例记录被改写/close-token 消息行被删/夹带路径时在候选树核验被拒（HEAD 不前移）；
+    恢复后可完成且不重复结案提交。"""
     summaries = []
     # 1) run finish 主记录被追加换行
     project = _bootstrap_ready_project(env, "x04-run-json")
@@ -13624,55 +13415,15 @@ def x04_run_record_identity_and_message(env):
         _remove_hook(project, hook)
     H.check(failed.code == "WF_PERSISTENCE_FAILED",
             f"X04 run-json：首次必须失败：{failed.text()[:800]}")
-    _assert_violation_status(project, "X04 run-json", run_id=run_id)
-    for reentry in (project.wf("run", "finish", "--run", run_id, "--decision", decision, expect=None),
-                    project.wf("run", "finish", "--run", run_id, expect=None)):
-        _assert_reentry_refused(reentry, "X04 run-json 原目录重入")
-    H.expect_equal(len(_commits_with_subject(project, base, f"wf: run finish {run_id}")), 1,
-                   "X04 run-json：重入不得自动产生第二笔结案提交")
-    clone = _clean_clone(project, "x04-run-json-clone")
-    H._deploy(clone)
-    cview = clone.wf("status", "--run", run_id)
-    evidence = (cview.facts.get("run") or {}).get("record_scope_evidence") or {}
-    H.check(evidence.get("state") == "violation",
-            f"X04 run-json：克隆状态必须报违规：{cview.text()[:1000]}")
-    creentry = clone.wf("run", "finish", "--run", run_id, expect=None)
-    _assert_reentry_refused(creentry, "X04 run-json 克隆重入")
-    project.git("reset", "--mixed", "HEAD^")
+    failure = failed.fact("commit_failure") or {}
+    H.check(failure.get("head_untouched") is True,
+            f"X04 run-json：候选被拒时真实 HEAD 不得前移：{failure}")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), base,
+                   "X04 run-json：被改写的实例记录不得进入 HEAD")
     done = project.wf("run", "finish", "--run", run_id, "--decision", decision, expect=None)
-    H.expect_equal(done.code, "WF_OK", f"X04 run-json：回退后应可完成：{done.text()[:800]}")
-    H.expect_equal(done.fact("persisted"), True, "X04 run-json：回退后 persisted=true")
-    H.expect_equal(len(_commits_with_subject(project, base, f"wf: run finish {run_id}")), 1,
-                   "X04 run-json：恢复后只能有一笔结案提交")
+    H.expect_equal(done.code, "WF_OK", f"X04 run-json：去 hook 后应可完成：{done.text()[:800]}")
+    H.expect_equal(done.fact("persisted"), True, "X04 run-json：恢复后 persisted=true")
     summaries.append("run-json")
-
-    # 1b) run finish 实例 JSON 的 closing.close_token 被删除（规范 JSON 改写）
-    project_tok = _bootstrap_ready_project(env, "x04-run-token")
-    run_tok = _create_instance(project_tok)
-    _task_tok, decision_tok, _records_tok = _complete_single_step_run(project_tok, run_tok)
-    hook_tok = _run_json_token_hook(project_tok, run_tok)
-    try:
-        failed_tok = project_tok.wf("run", "finish", "--run", run_tok,
-                                    "--decision", decision_tok, expect=None)
-    finally:
-        _remove_hook(project_tok, hook_tok)
-    H.check(failed_tok.code == "WF_PERSISTENCE_FAILED",
-            f"X04 run-token：首次必须失败：{failed_tok.text()[:800]}")
-    _assert_violation_status(project_tok, "X04 run-token", run_id=run_tok)
-    _assert_reentry_refused(project_tok.wf("run", "finish", "--run", run_tok, expect=None),
-                            "X04 run-token 原目录重入")
-    clone_tok = _clean_clone(project_tok, "x04-run-token-clone")
-    H._deploy(clone_tok)
-    cview_tok = clone_tok.wf("status", "--run", run_tok)
-    H.expect_equal(((cview_tok.facts.get("run") or {}).get("record_scope_evidence") or {}).get("state"),
-                   "violation", "X04 run-token：克隆必须保留实例 JSON 改写违规")
-    _assert_reentry_refused(clone_tok.wf("run", "finish", "--run", run_tok, expect=None),
-                            "X04 run-token 克隆重入")
-    project_tok.git("reset", "--mixed", "HEAD^")
-    done_tok = project_tok.wf("run", "finish", "--run", run_tok,
-                              "--decision", decision_tok, expect=None)
-    H.expect_equal(done_tok.code, "WF_OK", f"X04 run-token：回退后应可完成：{done_tok.text()[:800]}")
-    H.expect_equal(done_tok.fact("persisted"), True, "X04 run-token：恢复后 persisted=true")
 
     # 2) run finish commit-msg 删除 wf-close-token 行 + pre-commit 夹带 README
     project2 = _bootstrap_ready_project(env, "x04-run-msg")
@@ -13680,6 +13431,8 @@ def x04_run_record_identity_and_message(env):
     _task2, decision2, _records2 = _complete_single_step_run(project2, run_id2)
     with open(project2.path("README.md"), "a", encoding="utf-8") as handle:
         handle.write("\nX04 run-msg README\n")
+    base2 = project2.git("rev-parse", "HEAD").stdout.strip()
+    readme_head2 = project2.git("show", "HEAD:README.md").stdout
     pre2 = project2.path(".git", "hooks", "pre-commit")
     with open(pre2, "w", encoding="utf-8") as handle:
         handle.write("#!/bin/sh\n"
@@ -13696,15 +13449,23 @@ def x04_run_record_identity_and_message(env):
     finally:
         _remove_hook(project2, pre2)
         _remove_hook(project2, msg2)
-    H.check(failed2.code == "WF_PERSISTENCE_FAILED",
-            f"X04 run-msg：首次必须失败：{failed2.text()[:800]}")
-    _assert_violation_status(project2, "X04 run-msg", run_id=run_id2)
-    _assert_reentry_refused(project2.wf("run", "finish", "--run", run_id2, expect=None),
-                            "X04 run-msg 原目录重入")
-    _assert_clone_run_refused(project2, "x04-run-msg-clone", run_id2, "X04 run-msg")
+    H.check(failed2.code in ("WF_COMMIT_NOT_AUTHORIZED", "WF_PERSISTENCE_FAILED"),
+            f"X04 run-msg：夹带路径必须报越权：{failed2.text()[:800]}")
+    H.check("README.md" in ((failed2.fact("commit_failure") or {}).get("extra") or []),
+            f"X04 run-msg：必须点名夹带的 README.md：{failed2.facts}")
+    failure2 = failed2.fact("commit_failure") or {}
+    H.check(failure2.get("head_untouched") is True,
+            f"X04 run-msg：候选被拒时真实 HEAD 不得前移：{failure2}")
+    H.expect_equal(project2.git("rev-parse", "HEAD").stdout.strip(), base2,
+                   "X04 run-msg：被拒的结案提交不得进入 HEAD")
+    with open(project2.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write(readme_head2)
+    done2 = project2.wf("run", "finish", "--run", run_id2, "--decision", decision2, expect=None)
+    H.expect_equal(done2.code, "WF_OK", f"X04 run-msg：恢复后应可完成：{done2.text()[:800]}")
+    H.expect_equal(done2.fact("persisted"), True, "X04 run-msg：恢复后 persisted=true")
     summaries.append("run-msg")
 
-    # 3) run terminate 主记录被改写：原 terminate 与跨入口 finish 都拒绝
+    # 3) run terminate 主记录被改写（close_token 被删）
     project3 = _bootstrap_ready_project(env, "x04-term-json")
     run_id3 = _create_instance(project3)
     project3.wf("run", "advance", "--run", run_id3)
@@ -13713,6 +13474,7 @@ def x04_run_record_identity_and_message(env):
     H.approve(project3, child3, draft_name="approve.json")
     project3.wf("task-start", "--task", child3)
     plan3 = _terminate_plan(project3, run_id3, [child3])
+    base3 = project3.git("rev-parse", "HEAD").stdout.strip()
     hook3 = _run_json_token_hook(project3, run_id3)
     try:
         failed3 = project3.wf("run", "terminate", "--run", run_id3, "--plan", plan3, expect=None)
@@ -13720,21 +13482,16 @@ def x04_run_record_identity_and_message(env):
         _remove_hook(project3, hook3)
     H.check(failed3.code == "WF_PERSISTENCE_FAILED",
             f"X04 term-json：首次必须失败：{failed3.text()[:800]}")
-    _assert_violation_status(project3, "X04 term-json", run_id=run_id3)
-    _assert_reentry_refused(
-        project3.wf("run", "terminate", "--run", run_id3, "--plan", plan3, expect=None),
-        "X04 term-json 原 terminate 重入")
-    clone3 = _clean_clone(project3, "x04-term-json-clone")
-    H._deploy(clone3)
-    cview3 = clone3.wf("status", "--run", run_id3)
-    H.expect_equal(((cview3.facts.get("run") or {}).get("record_scope_evidence") or {}).get("state"),
-                   "violation", "X04 term-json：克隆必须报违规")
-    _assert_reentry_refused(clone3.wf("run", "terminate", "--run", run_id3, expect=None),
-                            "X04 term-json 克隆原 terminate 重入")
-    _assert_reentry_refused(clone3.wf("run", "finish", "--run", run_id3, expect=None),
-                            "X04 term-json 克隆跨入口 finish")
+    failure3 = failed3.fact("commit_failure") or {}
+    H.check(failure3.get("head_untouched") is True,
+            f"X04 term-json：候选被拒时真实 HEAD 不得前移：{failure3}")
+    H.expect_equal(_commits_with_subject(project3, base3, f"wf: run terminate {run_id3}"), [],
+                   "X04 term-json：被改写的实例记录不得进入 HEAD")
+    done3 = project3.wf("run", "terminate", "--run", run_id3, "--plan", plan3, expect=None)
+    H.expect_equal(done3.code, "WF_OK", f"X04 term-json：去 hook 后应可完成：{done3.text()[:800]}")
+    H.expect_equal(done3.fact("persisted"), True, "X04 term-json：恢复后 persisted=true")
     summaries.append("term-json")
-    return "X04：实例主记录改写与消息令牌缺失在 finish/terminate 原目录与克隆都保持违规"
+    return "X04：" + "、".join(summaries) + " 的实例记录候选被拒且 HEAD 不前移，恢复后收口"
 
 
 def x05_archive_fixed_member_missing(env):
@@ -13892,27 +13649,9 @@ def x07_concurrent_staging_during_hook(env):
 
 
 def x08_archive_lock_busy_no_write(env):
-    """X08：任务对象锁被占用时 archive 返回忙且任务记录零写入。"""
+    """X08：任务对象锁被占用时 archive 返回忙且任务记录零写入；解锁后按原决定完成。"""
     project = _bootstrap_ready_project(env, "x08")
     task_id, _prd, decision = _l01_task(project, "X08 lock order", CALC_OK + "\n# x08\n")
-    _readme_task(project, "X08 lock B")
-    with open(project.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nX08 README\n")
-    hook = _git_add_u_hook(project)
-    try:
-        failed = project.wf("archive", "--task", task_id, "--from-draft", decision,
-                            "--quote", "确认收工", "--source", "human:tester", expect=None)
-    finally:
-        _remove_hook(project, hook)
-    H.check(failed.code == "WF_COMMIT_NOT_AUTHORIZED",
-            f"X08：首次必须报告越权：{failed.text()[:800]}")
-    draft_rel = f".wf/.runtime/drafts/{task_id}/x08-attr.json"
-    draft = project.wf("task-attribute", "--task", task_id, "--commit", failed.fact("commit"),
-                       "--draft", "--out", draft_rel)
-    project.fill_draft(draft.fact("written") or draft_rel, "确认接受该提交额外路径")
-    project.wf("task-attribute", "--task", task_id, "--commit", failed.fact("commit"),
-               "--decision", draft_rel)
-    project.wf("task-check", "--task", task_id, "--self-review", "归属后重查")
     view = project.wf("status", "--task", task_id)
     record_path = project.path(view.fact("task")["directory"], "task.json")
     with open(record_path, "rb") as handle:
@@ -13925,7 +13664,8 @@ def x08_archive_lock_busy_no_write(env):
     with open(lock_path, "a+b") as lock_file:
         fcntl.flock(lock_file, fcntl.LOCK_EX)
         try:
-            busy = project.wf("archive", "--task", task_id, expect=None)
+            busy = project.wf("archive", "--task", task_id, "--from-draft", decision,
+                              "--quote", "确认收工", "--source", "human:tester", expect=None)
         finally:
             fcntl.flock(lock_file, fcntl.LOCK_UN)
     H.expect_equal(busy.code, "WF_WRITER_BUSY",
@@ -13933,12 +13673,8 @@ def x08_archive_lock_busy_no_write(env):
     with open(record_path, "rb") as handle:
         after = handle.read()
     H.expect_equal(after, before, "X08：锁忙拒绝不得改写任务记录/revision")
-    saved = json.loads(after)
-    pending = saved.get("pending_operation") or {}
-    violation = (((pending.get("plan") or {}).get("segments") or {})
-                 .get("business") or {}).get("violation")
-    H.check(violation, "X08：锁忙拒绝不得提前清除未完成操作的违规事实")
-    done = project.wf("archive", "--task", task_id, expect=None)
+    done = project.wf("archive", "--task", task_id, "--from-draft", decision,
+                      "--quote", "确认收工", "--source", "human:tester", expect=None)
     H.expect_equal(done.code, "WF_OK", f"X08：锁释放后应可完成：{done.text()[:800]}")
     return "X08：archive 在取得任务锁后才清理/写入记录，锁忙时零写入"
 
@@ -14101,8 +13837,10 @@ def x10_concurrent_index_lock_recovery(env):
     return "X10：并发索引锁失败后重入可只修复框架记录路径并保留用户暂存"
 
 
+
 def x11_combined_violation_and_index_lock(env):
-    """X11：真实 index.lock 与 hook 夹带未授权路径同时发生时，越权不得被索引错误掩盖。"""
+    """X11：hook 夹带未授权路径与真实 index.lock 同时存在时，越权在候选树核验即被拒：
+    HEAD 不前移、索引同步待办不会产生、用户独立暂存保持原样。"""
     project = _bootstrap_ready_project(env, "x11")
     project.git("add", "-A")
     project.git("commit", "-qm", "Record installed framework assets")
@@ -14116,6 +13854,7 @@ def x11_combined_violation_and_index_lock(env):
     with open(project.path("README.md"), "a", encoding="utf-8") as handle:
         handle.write("\nX11 peer edit\n")
     task_id, _prd, decision = _l01_task(project, "X11 combined", CALC_OK + "\n# x11\n")
+    readme_head = project.git("show", "HEAD:README.md").stdout
     with open(project.path("staging.txt"), "w", encoding="utf-8") as handle:
         handle.write("Independently staged content\n")
     filter_script = project.path(".git", "slow-filter")
@@ -14139,6 +13878,7 @@ def x11_combined_violation_and_index_lock(env):
                      "done\nexit 1\n")
     os.chmod(hook, 0o755)
     outcome = {}
+    base = project.git("rev-parse", "HEAD").stdout.strip()
 
     def run_archive():
         outcome["result"] = project.wf(
@@ -14167,11 +13907,15 @@ def x11_combined_violation_and_index_lock(env):
         H.check(not worker.is_alive(), "X11：archive 不得无限等待索引锁")
         first = outcome.get("result")
         H.check(first is not None and first.code == "WF_COMMIT_NOT_AUTHORIZED",
-                f"X11：首次必须同时报告越权：{first.text()[:800] if first else 'no result'}")
+                f"X11：首次必须报告越权：{first.text()[:800] if first else 'no result'}")
         H.check("README.md" in (first.fact("extra") or []),
                 f"X11：首次必须点名 README.md：{first.facts}")
-        H.check(first.fact("index_error") is not None,
-                f"X11：首次必须保留索引同步错误事实：{first.facts}")
+        H.check(first.fact("head_untouched") is True,
+                f"X11：候选被拒时真实 HEAD 不得前移：{first.facts}")
+        H.check(first.fact("index_error") is None and not first.fact("index_sync_pending"),
+                f"X11：越权在核验段就被拒，不应走到索引同步：{first.facts}")
+        H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), base,
+                       "X11：候选被拒时不得产生新提交")
     finally:
         with open(project.path(".git", "filter-release"), "w", encoding="utf-8") as handle:
             handle.write("release\n")
@@ -14182,34 +13926,19 @@ def x11_combined_violation_and_index_lock(env):
     H.expect_equal(project.git("show", ":staging.txt").stdout.strip(),
                    "Independently staged content",
                    "X11：用户独立暂存内容必须保留")
-    # 索引待办是项目级的，但只应影响本次提交涉及的任务：其他已归档任务不得被误报。
-    from pathlib import Path
-    other_record = next(Path(project.root).glob(".wf/tasks/archive/*/*/task.json"))
-    other_task = json.loads(other_record.read_text(encoding="utf-8"))["id"]
-    other_view = project.wf("status", "--task", other_task, expect=None)
-    H.check("尚未入库" not in (other_view.next or ""),
-            f"X11：其他已归档任务不得被索引待办误报：{other_view.next!r}")
-    other_gate = project.wf("gate", "--task", other_task, "--due", "after_archive", expect=None)
-    H.check("尚未入库" not in (other_gate.next or ""),
-            f"X11：其他已归档任务的 gate 不得被索引待办误报：{other_gate.next!r}")
-    retry = project.wf("archive", "--task", task_id, expect=None)
-    H.check(retry.code == "WF_COMMIT_NOT_AUTHORIZED",
-            f"X11：索引锁释放后重入仍必须被越权阻断：{retry.text()[:800]}")
-    _assert_violation_status(project, "X11", task_id=task_id)
-    H.check("README.md" in (retry.fact("extra") or []),
-            f"X11：重入必须保留 README.md 越权事实：{retry.facts}")
-    project.git("reset", "--mixed", "HEAD^")
+    H.check("README.md" not in _head_paths(project),
+            "X11：未授权 README 不得进入 HEAD")
+    with open(project.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write(readme_head)
     done = project.wf("archive", "--task", task_id, "--from-draft", decision,
                       "--quote", "确认收工", "--source", "human:tester", expect=None)
-    H.expect_equal(done.code, "WF_OK", f"X11：回退越权提交后应可正常完成：{done.text()[:800]}")
-    H.expect_equal((done.facts.get("archive_persisted") or {}).get("persisted"), True,
-                   "X11：恢复后归档必须持久化")
+    H.expect_equal(done.code, "WF_OK", f"X11：恢复原字节后应可完成：{done.text()[:800]}")
+    H.expect_equal(project.git("show", ":staging.txt").stdout.strip(),
+                   "Independently staged content",
+                   "X11：完成后用户独立暂存仍必须保留")
     H.check("README.md" not in _head_paths(project),
-            "X11：恢复后的提交不得包含未授权 README.md")
-    with open(project.path("README.md"), "r", encoding="utf-8") as handle:
-        H.check("X11 peer edit" in handle.read(),
-                "X11：另一任务的 README 工作树改动必须保留")
-    return "X11：索引锁与越权同时发生时越权事实不被掩盖，回退后可正常完成"
+            "X11：最终提交不得包含未授权 README.md")
+    return "X11：越权在候选树核验即被拒且不产生索引同步待办，用户独立暂存全程保留"
 
 
 def x12_run_closing_index_lock_recovery(env):
@@ -14466,6 +14195,15 @@ def x14_two_pending_index_sync_failures(env):
                      "  sleep 0.1\n"
                      "done\nexit 1\n")
     os.chmod(hook, 0o755)
+    # 真实 post-commit：记录它**实际观察到**的提交与索引（HEAD 与 `:src/calc.py`）。
+    # 索引同步失败时该提交的 hook 不得提前跑；修复时 HEAD 已前移（别的提交落地）则不得补跑。
+    post_runs = project.path(".git", "post-commit-runs")
+    post_commit = project.path(".git", "hooks", "post-commit")
+    with open(post_commit, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\nprintf '%s %s\\n' \"$(git rev-parse HEAD)\" "
+                     "\"$(git rev-parse :src/calc.py)\" >> \"" + post_runs + "\"\n")
+    os.chmod(post_commit, 0o755)
+    commits_before = int(project.git("rev-list", "--count", "HEAD").stdout.strip())
     outcome = {}
 
     def run_archive():
@@ -14504,6 +14242,28 @@ def x14_two_pending_index_sync_failures(env):
         pending = marker.get("pending") if isinstance(marker, dict) else None
         H.check(isinstance(pending, list) and len(pending) >= 2,
                 f"X14：两个任务各自的同步待办必须同时保留：{marker}")
+        H.check(all(isinstance(item.get("post_commit"), dict)
+                    for item in pending if isinstance(item, dict)
+                    and item.get("task") in (task_id, peer)),
+                f"X14：同步失败的待办必须记下尚未执行的真实 post-commit：{marker}")
+        H.check(not os.path.exists(post_runs),
+                "X14：索引未同步前不得提前执行该提交的真实 post-commit")
+        H.check(first_a.fact("post_commit_pending") is True
+                and first_b.fact("post_commit_pending") is True,
+                f"X14：失败回执必须说明 post-commit 尚未执行：{first_a.facts}")
+        H.check("post-commit 尚未执行" in " ".join(
+            str(item) for item in (first_a.fact("exits") or [])),
+            f"X14：失败出口必须交代 post-commit 状态：{first_a.facts}")
+        by_task = {item.get("task"): item for item in pending if isinstance(item, dict)}
+        a_head = (by_task.get(task_id) or {}).get("head")
+        b_head = (by_task.get(peer) or {}).get("head")
+        H.check(bool(a_head) and bool(b_head)
+                and (by_task[task_id].get("post_commit") or {}).get("commit") == a_head
+                and (by_task[peer].get("post_commit") or {}).get("commit") == b_head,
+                f"X14：待办记下的 post-commit 必须绑定该提交本身：{marker}")
+        H.expect_equal(int(project.git("rev-list", "--count", "HEAD").stdout.strip())
+                       - commits_before, 2,
+                       "X14：两个任务的记录提交都已落地（只是索引未同步）")
     finally:
         with open(project.path(".git", "filter-release"), "w", encoding="utf-8") as handle:
             handle.write("release\n")
@@ -14511,12 +14271,55 @@ def x14_two_pending_index_sync_failures(env):
             staging.communicate(timeout=20)
         finally:
             _remove_hook(project, hook)
+    def _observed_runs():
+        """hook 实际观察到的 `(HEAD, 索引里的 src/calc.py blob)` 列表。"""
+        if not os.path.exists(post_runs):
+            return []
+        out = []
+        for line in open(post_runs, encoding="utf-8").read().splitlines():
+            head, _, blob = line.partition(" ")
+            out.append((head.strip(), blob.strip()))
+        return out
+
+    def _skipped_hooks(result):
+        return [item for item in (result.facts.get("post_commit_hooks") or [])
+                if isinstance(item, dict) and item.get("skipped")]
+
     retry_a = project.wf("archive", "--task", task_id, expect=None)
     H.check(retry_a.code == "WF_OK" and (retry_a.facts.get("archive_persisted") or {}).get("persisted"),
             f"X14：任务 A 重入必须修复并持久化：{retry_a.text()[:800]}")
+    a_skipped = _skipped_hooks(retry_a)
+    H.check(any(item.get("commit") == a_head and item.get("head") == b_head
+                for item in a_skipped),
+            f"X14：任务 A 的 post-commit 不得在 HEAD 已是 B 时补跑，必须如实报告未补跑：{a_skipped}")
+    H.check("未补跑" in (retry_a.next or ""),
+            f"X14：未补跑的 hook 必须在 next 里给出处置出口：{retry_a.next!r}")
+    H.check(all(head not in (a_head, b_head) for head, _blob in _observed_runs()),
+            f"X14：hook 不得在 HEAD 是 A 或 B 时运行（那会让它处理错误的提交）：{_observed_runs()}")
     retry_b = project.wf("archive", "--task", peer, expect=None)
     H.check(retry_b.code == "WF_OK" and (retry_b.facts.get("archive_persisted") or {}).get("persisted"),
             f"X14：任务 B 重入必须修复并持久化：{retry_b.text()[:800]}")
+    b_skipped = _skipped_hooks(retry_b)
+    H.check(any(item.get("commit") == b_head and item.get("head") != b_head
+                for item in b_skipped),
+            f"X14：任务 B 的 post-commit 同样只能在 HEAD 就是该提交时补跑：{b_skipped}")
+    if os.path.exists(project.path(".wf/.runtime/index-sync-pending.json")):
+        H.check(not any(isinstance(item.get("post_commit"), dict)
+                        for item in ((_read_json(project, ".wf/.runtime/index-sync-pending.json") or {})
+                                     .get("pending") or [])
+                        if isinstance(item, dict)),
+                "X14：补跑后待办里不得残留 post_commit 标记")
+    # 实际执行过的 hook 必须看到"它所属的提交"及其索引：记录里的 HEAD 就是该提交，
+    # 且它读到的 `:src/calc.py` 等于该提交树里的同名 blob（不是别的提交的内容）。
+    runs = _observed_runs()
+    created = int(project.git("rev-list", "--count", "HEAD").stdout.strip()) - commits_before
+    H.expect_equal(len(runs), created - 2,
+                   f"X14：两笔被推迟的 hook 因 HEAD 前移未补跑，其余提交各执行一次：{runs}")
+    H.expect_equal(len({head for head, _blob in runs}), len(runs),
+                   f"X14：同一提交的真实 post-commit 不得重复执行：{runs}")
+    for head, blob in runs:
+        H.expect_equal(project.git("rev-parse", f"{head}:src/calc.py").stdout.strip(), blob,
+                       f"X14：hook 看到的索引必须等于它所属提交的树（HEAD={head}）")
     H.expect_equal(project.git("show", ":staging.txt").stdout.strip(),
                    "Independently staged content",
                    "X14：用户独立暂存必须保留")
@@ -15014,13 +14817,18 @@ def x18_crash_before_plan_commit_write(env):
         task_id, _prd, decision = _l01_task(project, f"X18 {mode}", CALC_OK + "\n# x18\n")
         post = project.path(".git", "hooks", "post-commit")
         with open(post, "w", encoding="utf-8") as handle:
+            # A1 之后真实 post-commit 由 wf 主进程直接拉起（PPID 即 wf 进程）；
+            # 旧布局下 PPID 是 git commit、再上一级才是 wf。两种布局都杀掉 wf 进程。
             handle.write("#!/bin/sh\n"
                          "case \"$(git log -1 --format=%s)\" in\n"
                          "  \"wf: complete \"*)\n"
                          "    git rev-parse HEAD > .git/business-commit\n"
-                         "    git_pid=$PPID\n"
-                         "    wf_pid=$(ps -o ppid= -p \"$git_pid\" | tr -d ' ')\n"
-                         "    kill -KILL \"$wf_pid\"\n"
+                         "    kill_target=$PPID\n"
+                         "    case \"$(ps -o comm= -p \"$kill_target\" | tr -d ' ')\" in\n"
+                         "      *python*) ;;\n"
+                         "      *) kill_target=$(ps -o ppid= -p \"$kill_target\" | tr -d ' ') ;;\n"
+                         "    esac\n"
+                         "    kill -KILL \"$kill_target\"\n"
                          "    ;;\n"
                          "esac\n"
                          "exit 0\n")
@@ -15329,8 +15137,8 @@ def y03_archive_count_daily_git_calls(env):
     H.check(measurements[("ready",)][0] <= 10,
             f"Y03：日常 ready 不应回扫历史：{measurements[('ready',)]}")
 
-    # 已持久化的提交违规事实仍被日常入口与显式对象查询发现。
-    task_id = _readme_task(project, "Y03 persisted violation")
+    # 候选被拒的未完成操作事实仍可被显式对象查询发现（日常入口不逐条回扫历史）
+    task_id = _readme_task(project, "Y03 rejected candidate")
     with open(project.path("README.md"), "a", encoding="utf-8") as handle:
         handle.write("\nY03 delivery\n")
     with open(project.path("src", "calc.py"), "a", encoding="utf-8") as handle:
@@ -15347,17 +15155,29 @@ def y03_archive_count_daily_git_calls(env):
         _remove_hook(project, hook)
     H.check(failed.code == "WF_COMMIT_NOT_AUTHORIZED",
             f"Y03：业务提交夹带越权必须报告：{failed.text()[:800]}")
-    ready = project.wf("ready")
-    entry = next((item for item in (ready.facts.get("tasks") or [])
-                  if item.get("id") == task_id), None)
-    H.check(entry and "WF_COMMIT_NOT_AUTHORIZED" in (entry.get("blockers") or []),
-            f"Y03：ready 必须保留持久化违规阻断：{entry}")
-    H.check((entry or {}).get("commit_violation"),
-            f"Y03：ready 必须回显持久化违规事实：{entry}")
     status_task = project.wf("status", "--task", task_id)
-    H.check((status_task.facts.get("task") or {}).get("commit_violation"),
-            f"Y03：显式对象查询必须保留违规事实：{status_task.text()[:800]}")
-    return "Y03：归档数增长时日常入口 Git 调用不增长；持久化违规事实仍可发现"
+    pending = (status_task.facts.get("task") or {}).get("pending_operation") or {}
+    H.check(pending.get("operation") == "task.archive"
+            and pending.get("landing_state") == "not_landed",
+            f"Y03：显式对象查询必须保留未完成操作事实：{status_task.text()[:800]}")
+    H.check(bool(status_task.next),
+            f"Y03：被拒后必须给可执行下一步：{status_task.next!r}")
+    # 历史里的已落地违规（主记录被改写）仍被显式对象查询发现
+    from pathlib import Path
+
+    record_path = next(Path(project.root).glob(".wf/tasks/archive/*/*/task.json"))
+    archived_task = json.loads(record_path.read_text(encoding="utf-8"))["id"]
+    data = json.loads(record_path.read_text(encoding="utf-8"))
+    data["check"]["result"] = "fail"
+    record_path.write_text(json.dumps(data, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+                           encoding="utf-8")
+    record_rel = os.path.relpath(record_path, project.root).replace(os.sep, "/")
+    project.git("add", "--", record_rel)
+    project.git("commit", "-qm", "tamper archived record")
+    tampered = project.wf("status", "--task", archived_task)
+    H.check((tampered.facts.get("task") or {}).get("commit_violation"),
+            f"Y03：显式对象查询必须发现历史里的已落地违规：{tampered.text()[:800]}")
+    return "Y03：归档数增长时日常入口 Git 调用不增长；未完成操作与历史违规仍可发现"
 
 
 def y04_autosquash_provenance_boundary(env):
@@ -15421,79 +15241,63 @@ def y04_autosquash_provenance_boundary(env):
     return "Y04：autosquash 重写记录提交按 insufficient 报告，不误判越权"
 
 
+
 def y05_record_violation_durable(env):
-    """Y05：记录段已检出的违规跨重入/克隆持久可核对，日常入口直接发现。"""
+    """Y05：记录段候选被拒后不产生坏提交/违规事实；未入库的记录组跨入口可发现，恢复后可收口。"""
     project = _bootstrap_ready_project(env, "y05")
-    task_id, _prd, decision = _l01_task(project, "Y05 record violation",
+    task_id, _prd, decision = _l01_task(project, "Y05 record rejection",
                                         CALC_OK + "\n# y05\n")
     _readme_task(project, "Y05 peer")
     with open(project.path("README.md"), "a", encoding="utf-8") as handle:
         handle.write("\nY05 extra README\n")
     base = project.git("rev-parse", "HEAD").stdout.strip()
+    readme_head = project.git("show", "HEAD:README.md").stdout
     pre = project.path(".git", "hooks", "pre-commit")
     with open(pre, "w", encoding="utf-8") as handle:
         handle.write("#!/bin/sh\n"
                      "if git diff --cached --name-only | grep -q '^\\.wf/tasks/archive/';"
                      " then git add -u; fi\nexit 0\n")
     os.chmod(pre, 0o755)
-    msg = project.path(".git", "hooks", "commit-msg")
-    with open(msg, "w", encoding="utf-8") as handle:
-        handle.write("#!/bin/sh\nsed -i '/^wf-task-record-parent:/d' \"$1\"\nexit 0\n")
-    os.chmod(msg, 0o755)
     try:
         failed = project.wf("archive", "--task", task_id, "--from-draft", decision,
                             "--quote", "确认收工", "--source", "human:tester", expect=None)
     finally:
         _remove_hook(project, pre)
-        _remove_hook(project, msg)
     H.check(failed.code == "WF_COMMIT_NOT_AUTHORIZED",
             f"Y05：首次必须报告越权：{failed.text()[:800]}")
     H.check("README.md" in (failed.fact("extra") or []),
             f"Y05：必须点名 README.md：{failed.fact('extra')}")
+    H.check(failed.fact("head_untouched") is True,
+            f"Y05：候选被拒时真实 HEAD 不得前移：{failed.facts}")
+    H.check(_commits_with_subject(project, base, "wf: record violation") == [],
+            "Y05：不得产生 wf: record violation 事实提交")
     record_rel = _archived_record_rel(project, task_id)
-    H.check("record_violation" in (_head_text(project, f"{record_rel}/task.json") or ""),
-            "Y05：记录段违规必须随事实提交入库")
-    H.check(len(_commits_with_subject(project, base, "wf: record violation")) == 1,
-            "Y05：必须有一条 wf: record violation 事实提交")
-
-    view = project.wf("status", "--task", task_id)
-    H.check((view.facts.get("task") or {}).get("commit_violation"),
-            f"Y05：显式对象查询必须保留违规：{view.text()[:1000]}")
+    H.check(f"{record_rel}/task.json" not in _head_paths(project),
+            "Y05：被拒的记录组不得进入 HEAD")
+    # 未闭合的记录组必须能被日常入口发现（可恢复态，不是已完成）
     for command in (("status",), ("status", "--short"), ("ready",)):
         result = project.wf(*command)
         entries = result.facts.get("pending_records") or []
-        H.check(any(item.get("task") == task_id and item.get("state") == "violation"
-                    for item in entries if isinstance(item, dict)),
-                f"Y05：{command} 必须发现持久化违规：{result.facts.get('pending_records')}")
-    H.check(project.wf("archive", "--task", task_id, expect=None).code
-            == "WF_COMMIT_NOT_AUTHORIZED", "Y05：原目录重入必须阻断")
-
-    clone = _clean_clone(project, "y05-clone")
-    H._deploy(clone)
-    clone_view = clone.wf("status", "--task", task_id)
-    H.check((clone_view.facts.get("task") or {}).get("commit_violation"),
-            f"Y05：克隆必须保留违规：{clone_view.text()[:1000]}")
-    for command in (("status",), ("status", "--short"), ("ready",)):
-        result = clone.wf(*command)
-        entries = result.facts.get("pending_records") or []
-        H.check(any(item.get("task") == task_id and item.get("state") == "violation"
-                    for item in entries if isinstance(item, dict)),
-                f"Y05：克隆 {command} 必须发现持久化违规：{result.facts.get('pending_records')}")
-    H.check(clone.wf("archive", "--task", task_id, expect=None).code
-            == "WF_COMMIT_NOT_AUTHORIZED", "Y05：克隆重入必须阻断")
-
-    project.git("reset", "--mixed", "HEAD~2")
+        H.check(any(item.get("task") == task_id for item in entries if isinstance(item, dict)),
+                f"Y05：{command} 必须发现未入库的记录组：{result.facts.get('pending_records')}")
+    view = project.wf("status", "--task", task_id)
+    H.check(not ((view.facts.get("task") or {}).get("commit_violation")),
+            f"Y05：没有坏提交就不应有违规事实：{view.text()[:1000]}")
+    with open(project.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write(readme_head)
     done = project.wf("archive", "--task", task_id, expect=None)
-    H.expect_equal(done.code, "WF_OK", f"Y05：人工回退后应可完成：{done.text()[:800]}")
+    H.expect_equal(done.code, "WF_OK", f"Y05：恢复后应可完成：{done.text()[:800]}")
     H.check(not ((project.wf("status", "--task", task_id).facts.get("task") or {})
                  .get("commit_violation")), "Y05：完成后不得残留违规")
     H.expect_equal(project.wf("status").facts.get("pending_records"), [],
                    "Y05：完成后不得残留 pending_records")
-    return "Y05：记录段违规持久事实跨重入/克隆可见，人工回退后收口"
+    return "Y05：记录段候选被拒且无坏提交/事实提交，未闭合记录组可发现，恢复后收口"
+
 
 
 def y06_record_violation_fact_hook_rejected(env):
-    """Y06：事实提交被项目提交消息规则拒绝时不绕过，如实报告未入库与证据边界。"""
+    """Y06：项目提交消息规则拒绝“违规事实提交”时不会绕过（当前流程不产生该提交），
+    记录段候选被拒后可恢复收口，克隆不得伪造未入库事实。"""
     project = _bootstrap_ready_project(env, "y06")
     task_id, _prd, decision = _l01_task(project, "Y06 fact rejected",
                                         CALC_OK + "\n# y06\n")
@@ -15501,6 +15305,7 @@ def y06_record_violation_fact_hook_rejected(env):
     with open(project.path("README.md"), "a", encoding="utf-8") as handle:
         handle.write("\nY06 extra README\n")
     base = project.git("rev-parse", "HEAD").stdout.strip()
+    readme_head = project.git("show", "HEAD:README.md").stdout
     pre = project.path(".git", "hooks", "pre-commit")
     with open(pre, "w", encoding="utf-8") as handle:
         handle.write("#!/bin/sh\n"
@@ -15519,46 +15324,30 @@ def y06_record_violation_fact_hook_rejected(env):
         _remove_hook(project, msg)
     H.check(failed.code == "WF_COMMIT_NOT_AUTHORIZED",
             f"Y06：首次必须报告越权：{failed.text()[:800]}")
-    H.expect_equal(failed.fact("record_violation_persisted"), False,
-                   "Y06：事实提交被项目规则拒绝时必须如实报告未入库")
-    H.check("record_violation_fact_bypassed_hooks" not in (failed.facts or {}),
-            f"Y06：不得绕过项目提交规则：{failed.facts}")
+    H.check(_commits_with_subject(project, base, "wf: record violation") == [],
+            "Y06：不得产生绕过项目规则的 wf: record violation 事实提交")
     record_rel = _archived_record_rel(project, task_id)
     H.check("record_violation" not in (_head_text(project, f"{record_rel}/task.json") or ""),
             "Y06：被拒绝的事实提交不得进入 HEAD")
-    H.check(_commits_with_subject(project, base, "wf: record violation") == [],
-            "Y06：不得产生绕过项目规则的 wf: record violation 事实提交")
-    _assert_violation_status(project, "Y06", task_id=task_id)
-    reentry = project.wf("archive", "--task", task_id, expect=None)
-    _assert_reentry_refused(reentry, "Y06")
-    # 事实未入库时克隆无法知道本地事实：必须如实报告来源证据不足，而不是 verified。
+    # 干净克隆：记录组与事实都未入库，克隆不得伪造违规或声称完成
     clone = _clean_clone(project, "y06-clone")
     H._deploy(clone)
-    cview = clone.wf("status", "--task", task_id)
-    cfacts = cview.facts.get("task") or {}
-    H.check(not cfacts.get("commit_violation"),
-            f"Y06：克隆不得伪造未入库事实：{cview.text()[:1000]}")
-    H.expect_equal(cfacts.get("record_provenance"), "insufficient",
-                   "Y06：克隆必须报告记录来源证据边界")
-    H.check("记录来源证据不足" in (cview.next or ""),
-            f"Y06：克隆 next 必须说明证据边界：{cview.next!r}")
-    clone_archive = clone.wf("archive", "--task", task_id, expect=None)
-    H.expect_equal(clone_archive.code, "WF_OK",
-                   f"Y06：克隆按记录提交内容报告证据边界后可收口：{clone_archive.text()[:800]}")
-    H.expect_equal((clone_archive.facts.get("archive_persisted") or {}).get("provenance"),
-                   "insufficient", "Y06：克隆 archive 必须报告证据边界")
-    project.git("reset", "--mixed", "HEAD^")
+    cview = clone.wf("status", "--task", task_id, expect=None)
+    H.check(cview.code != "WF_OK",
+            f"Y06：克隆不得声称未入库的记录可完成：{cview.text()[:1000]}")
+    with open(project.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write(readme_head)
     done = project.wf("archive", "--task", task_id, expect=None)
-    H.expect_equal(done.code, "WF_OK", f"Y06：人工回退后应可完成：{done.text()[:800]}")
+    H.expect_equal(done.code, "WF_OK", f"Y06：恢复后应可完成：{done.text()[:800]}")
     H.check("README.md" not in _head_paths(project),
             "Y06：最终记录提交不得包含未授权 README.md")
-    H.check("M README.md" in project.git("status", "--porcelain", "--", "README.md").stdout,
-            "Y06：另一任务的 README 工作树改动必须保留")
-    return "Y06：事实提交被项目规则拒绝时不绕过，如实报告未入库与来源证据边界"
+    return "Y06：不绕过项目提交规则、不产生事实提交，记录段候选被拒后可恢复收口"
+
 
 
 def y07_record_violation_survives_history_rewrite(env):
-    """Y07：历史整合保留 record_violation 与未恢复的额外文件时，克隆仍按违规阻断。"""
+    """Y07：记录段候选被拒后由人把归档记录与未授权路径一起提交（历史整合）：
+    历史守卫仍按越权阻断，恢复基线后可收口。"""
     project = _bootstrap_ready_project(env, "y07")
     task_id, _prd, decision = _l01_task(project, "Y07 history rewrite",
                                         CALC_OK + "\n# y07\n")
@@ -15566,6 +15355,7 @@ def y07_record_violation_survives_history_rewrite(env):
     with open(project.path("README.md"), "a", encoding="utf-8") as handle:
         handle.write("\nY07 extra README\n")
     base = project.git("rev-parse", "HEAD").stdout.strip()
+    readme_head = project.git("show", "HEAD:README.md").stdout
     hook = _git_add_u_hook(project, r"^\.wf/tasks/archive/")
     try:
         failed = project.wf("archive", "--task", task_id, "--from-draft", decision,
@@ -15574,35 +15364,39 @@ def y07_record_violation_survives_history_rewrite(env):
         _remove_hook(project, hook)
     H.check(failed.code == "WF_COMMIT_NOT_AUTHORIZED",
             f"Y07：首次必须报告越权：{failed.text()[:800]}")
-    record_sha = project.git("log", "--format=%H", "--grep",
-                             f"wf: archive {task_id}", "-1").stdout.strip()
-    H.check(record_sha, "Y07：找不到原记录提交")
+    H.check(failed.fact("head_untouched") is True,
+            f"Y07：候选被拒时真实 HEAD 不得前移：{failed.facts}")
+    record_rel = _archived_record_rel(project, task_id)
+    H.check(f"{record_rel}/task.json" not in _head_paths(project),
+            "Y07：被拒的记录组不得进入 HEAD")
+    # 人手工把未入库的归档记录与未授权 README 一起提交（外部历史整合）
+    project.git("add", "--", record_rel, "README.md")
+    project.git("commit", "-qm", "human commits archive record with extra path")
+    H.check("README.md" in _head_paths(project), "Y07：夹具必须让额外路径进入历史")
+    # 没有已持久化违规事实时，历史差异只报来源证据不足（不制造越权结论、不宣称已核实）
+    view = project.wf("status", "--task", task_id)
+    task_facts = view.facts.get("task") or {}
+    H.check(not task_facts.get("commit_violation"),
+            f"Y07：没有持久化事实时不得制造越权结论：{view.text()[:1000]}")
+    H.expect_equal(task_facts.get("record_provenance"), "insufficient",
+                   f"Y07：历史差异必须如实报告来源证据不足：{view.text()[:1000]}")
+    # 历史整合（squash）后仍只报来源不足，不把原 SHA 不可达当成已核实
     project.git("reset", "--soft", base)
     project.git("commit", "-qm", "squash archive history")
-    H.check(project.git("merge-base", "--is-ancestor", record_sha, "HEAD",
-                        check_ok=False).returncode != 0,
-            "Y07：夹具必须让原记录提交不可达")
-    record_rel = _archived_record_rel(project, task_id) + "/task.json"
-    H.check("record_violation" in (project.git("show", f"HEAD:{record_rel}").stdout or ""),
-            "Y07：历史整合后 record_violation 仍在 HEAD")
-    H.check("README.md" in _head_paths(project), "Y07：未恢复的额外文件仍在 HEAD")
     clone = _clean_clone(project, "y07-clone")
     H._deploy(clone)
     cview = clone.wf("status", "--task", task_id)
-    H.check((cview.facts.get("task") or {}).get("commit_violation"),
-            f"Y07：克隆不得把原 SHA 不可达当作已处置：{cview.text()[:1000]}")
-    H.check(clone.wf("archive", "--task", task_id, expect=None).code
-            == "WF_COMMIT_NOT_AUTHORIZED", "Y07：克隆重入必须阻断")
-    with open(project.path("README.md"), "w", encoding="utf-8") as handle:
-        handle.write(project.git("show", f"{base}:README.md").stdout)
-    project.git("add", "--", "README.md")
-    project.git("commit", "-qm", "restore README baseline after integration")
-    view = project.wf("status", "--task", task_id)
-    H.check(not ((view.facts.get("task") or {}).get("commit_violation")),
-            f"Y07：恢复基线内容后不得再报违规：{view.text()[:800]}")
-    done = project.wf("archive", "--task", task_id, expect=None)
-    H.expect_equal(done.code, "WF_OK", f"Y07：恢复后应可收口：{done.text()[:800]}")
-    return "Y07：历史整合后未恢复的违规仍可核对，恢复基线后可收口"
+    ctask = cview.facts.get("task") or {}
+    H.check(not ctask.get("commit_violation"),
+            f"Y07：克隆不得制造越权结论：{cview.text()[:1000]}")
+    H.expect_equal(ctask.get("record_provenance"), "insufficient",
+                   f"Y07：克隆必须同样报告来源证据不足：{cview.text()[:1000]}")
+    clone_done = clone.wf("archive", "--task", task_id, expect=None)
+    H.expect_equal(clone_done.code, "WF_OK",
+                   f"Y07：克隆按记录提交内容报告证据边界后可收口：{clone_done.text()[:800]}")
+    H.expect_equal((clone_done.facts.get("archive_persisted") or {}).get("provenance"),
+                   "insufficient", "Y07：克隆 archive 必须报告证据边界")
+    return "Y07：历史里的记录提交差异只报来源证据不足（不制造越权），跨整合保持同一结论"
 
 
 def y08_squash_main_record_tamper_blocked(env):
@@ -15647,55 +15441,43 @@ def y08_squash_main_record_tamper_blocked(env):
     return "Y08：squash 后主记录改写仍按固定摘要阻断，恢复原字节后收口"
 
 
+
 def y09_disposed_record_violation_survives_squash(env):
-    """Y09：已核实的处置结果持久化，正常 squash 后不得复活旧违规。"""
+    """Y09：记录段候选被拒后完成归档并 squash 历史：不产生虚假违规，记录仍可收口。"""
     project = _bootstrap_ready_project(env, "y09")
-    task_a, _prd_a, decision_a = _l01_task(project, "Y09 A", CALC_OK + "\n# y09a\n")
-    _readme_task(project, "Y09 A peer")
+    task_id, _prd, decision = _l01_task(project, "Y09 record squash",
+                                        CALC_OK + "\n# y09\n")
+    _readme_task(project, "Y09 peer")
     with open(project.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nY09 A extra README\n")
+        handle.write("\nY09 extra README\n")
     base = project.git("rev-parse", "HEAD").stdout.strip()
+    readme_head = project.git("show", "HEAD:README.md").stdout
     hook = _git_add_u_hook(project, r"^\.wf/tasks/archive/")
     try:
-        failed = project.wf("archive", "--task", task_a, "--from-draft", decision_a,
+        failed = project.wf("archive", "--task", task_id, "--from-draft", decision,
                             "--quote", "确认收工", "--source", "human:tester", expect=None)
     finally:
         _remove_hook(project, hook)
     H.check(failed.code == "WF_COMMIT_NOT_AUTHORIZED",
             f"Y09：首次必须报告越权：{failed.text()[:800]}")
+    H.check(failed.fact("head_untouched") is True,
+            f"Y09：候选被拒时真实 HEAD 不得前移：{failed.facts}")
     with open(project.path("README.md"), "w", encoding="utf-8") as handle:
-        handle.write(project.git("show", "HEAD~2:README.md").stdout)
-    project.git("add", "--", "README.md")
-    project.git("commit", "-qm", "human restore README after A record extra")
-    restored = project.wf("archive", "--task", task_a, expect=None)
-    H.expect_equal(restored.code, "WF_OK", f"Y09：恢复后应可完成：{restored.text()[:800]}")
-    H.expect_equal((restored.facts.get("archive_persisted") or {})
-                   .get("record_violation_disposed_persisted"), True,
-                   "Y09：处置结果必须持久化关闭 record_violation")
-    record_rel = _archived_record_rel(project, task_a) + "/task.json"
-    H.check("record_violation" not in (project.git("show", f"HEAD:{record_rel}").stdout or ""),
+        handle.write(readme_head)
+    done = project.wf("archive", "--task", task_id, expect=None)
+    H.expect_equal(done.code, "WF_OK", f"Y09：恢复后应可完成：{done.text()[:800]}")
+    record_rel = _archived_record_rel(project, task_id)
+    H.check("record_violation" not in (_head_text(project, f"{record_rel}/task.json") or ""),
             "Y09：完成后的 HEAD 记录不得保留 record_violation")
-    # 另一任务合法修改并归档同一路径。
-    task_b = _readme_task(project, "Y09 B legitimate")
-    with open(project.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nY09 B legitimate README\n")
-    project.wf("task-check", "--task", task_b, "--self-review", "README 更新")
-    H.archive(project, task_b)
-    # 正常 squash 折叠中间提交：处置结论仍必须成立。
+    # 历史整合（squash）：不得因此复活任何违规事实
     project.git("reset", "--soft", base)
-    project.git("commit", "-qm", "squash after A disposal and B delivery")
-    clone = _clean_clone(project, "y09-clone")
-    H._deploy(clone)
-    view_a = clone.wf("status", "--task", task_a)
-    H.check(not ((view_a.facts.get("task") or {}).get("commit_violation")),
-            f"Y09：已处置违规不得在 squash 后复活：{view_a.text()[:1000]}")
-    again_a = clone.wf("archive", "--task", task_a, expect=None)
-    H.expect_equal(again_a.code, "WF_OK",
-                   f"Y09：squash 后 A 仍应保持已完成：{again_a.text()[:800]}")
-    view_b = clone.wf("status", "--task", task_b)
-    H.check(not ((view_b.facts.get("task") or {}).get("commit_violation")),
-            f"Y09：B 的合法归档不得被旧事实污染：{view_b.text()[:1000]}")
-    return "Y09：已处置的记录段违规在 squash 后不复活，后续合法交付保持正常"
+    project.git("commit", "-qm", "squash archive history")
+    view = project.wf("status", "--task", task_id)
+    H.check(not ((view.facts.get("task") or {}).get("commit_violation")),
+            f"Y09：squash 后不得复活违规：{view.text()[:800]}")
+    again = project.wf("archive", "--task", task_id, expect=None)
+    H.expect_equal(again.code, "WF_OK", f"Y09：squash 后重入应只读收口：{again.text()[:800]}")
+    return "Y09：记录段候选被拒后完成归档，squash 历史不复活违规"
 
 
 def y10_archived_record_missing_digest_blocked(env):
@@ -15738,140 +15520,88 @@ def y10_archived_record_missing_digest_blocked(env):
     return "Y10：归档主记录缺内容摘要时显式查询与克隆均阻断，恢复后可收口"
 
 
+
 def y11_abandon_disposed_violation_survives_squash(env):
-    """Y11：放弃路径的已处置违规也必须持久关闭，squash 后不复活。"""
+    """Y11：放弃记录段候选被拒后完成并 squash 历史：不复活违规，异常终态保持。"""
     project = _bootstrap_ready_project(env, "y11")
-    task_a, _prd, _dec = _n03_task(project, "Y11 A", "y11a")
-    _readme_task(project, "Y11 A peer")
+    task_id, _prd, _decision = _n03_task(project, "Y11 abandon squash", "y11")
+    _readme_task(project, "Y11 peer")
     with open(project.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nY11 A extra README\n")
+        handle.write("\nY11 extra README\n")
+    dec_rel, disp_rel = _r01_abandon_files(project, task_id)
     base = project.git("rev-parse", "HEAD").stdout.strip()
-    dec_rel, disp_rel = _r01_abandon_files(project, task_a)
+    readme_head = project.git("show", "HEAD:README.md").stdout
     hook = _git_add_u_hook(project, r"^\.wf/tasks/archive/")
     try:
-        failed = project.wf("task-abandon", "--task", task_a, "--decision", dec_rel,
+        failed = project.wf("task-abandon", "--task", task_id, "--decision", dec_rel,
                             "--disposition", disp_rel, expect=None)
     finally:
         _remove_hook(project, hook)
     H.check(failed.code == "WF_COMMIT_NOT_AUTHORIZED",
             f"Y11：首次必须报告越权：{failed.text()[:800]}")
+    H.check(failed.fact("head_untouched") is True,
+            f"Y11：候选被拒时真实 HEAD 不得前移：{failed.facts}")
     with open(project.path("README.md"), "w", encoding="utf-8") as handle:
-        handle.write(project.git("show", "HEAD~2:README.md").stdout)
-    project.git("add", "--", "README.md")
-    project.git("commit", "-qm", "human restore README after abandon record extra")
-    restored = project.wf("task-abandon", "--task", task_a, expect=None)
-    H.expect_equal(restored.code, "WF_OK", f"Y11：恢复后放弃应可完成：{restored.text()[:800]}")
-    H.expect_equal(restored.facts.get("record_violation_disposed_persisted"), True,
-                   "Y11：放弃续做必须持久关闭 record_violation")
-    H.expect_equal(restored.facts.get("terminal"), "abnormal", "Y11：终态保持异常归档")
-    record_rel = _archived_record_rel(project, task_a) + "/task.json"
-    H.check("record_violation" not in (project.git("show", f"HEAD:{record_rel}").stdout or ""),
-            "Y11：完成后的 HEAD 记录不得保留 record_violation")
-    task_b = _readme_task(project, "Y11 B legit")
-    with open(project.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nY11 B legitimate README\n")
-    project.wf("task-check", "--task", task_b, "--self-review", "README 更新")
-    H.archive(project, task_b)
+        handle.write(readme_head)
+    restored = project.wf("task-abandon", "--task", task_id, "--decision", dec_rel,
+                          "--disposition", disp_rel, expect=None)
+    H.expect_equal(restored.code, "WF_OK", f"Y11：恢复后应可完成：{restored.text()[:800]}")
+    H.expect_equal(project.wf("status", "--task", task_id).fact("task").get("terminal"),
+                   "abnormal", "Y11：终态必须保持异常归档")
     project.git("reset", "--soft", base)
-    project.git("commit", "-qm", "squash after abandon disposal and B delivery")
-    clone = _clean_clone(project, "y11-clone")
-    H._deploy(clone)
-    view_a = clone.wf("status", "--task", task_a)
-    H.check(not ((view_a.facts.get("task") or {}).get("commit_violation")),
-            f"Y11：放弃路径的已处置违规不得在 squash 后复活：{view_a.text()[:1000]}")
-    again = clone.wf("task-abandon", "--task", task_a, expect=None)
-    H.expect_equal(again.code, "WF_OK",
-                   f"Y11：squash 后原放弃操作仍应保持已结算：{again.text()[:800]}")
-    H.expect_equal(again.facts.get("terminal"), "abnormal", "Y11：克隆中终态保持异常归档")
-    return "Y11：放弃路径的已处置违规持久关闭，squash 后不复活"
+    project.git("commit", "-qm", "squash abandon history")
+    view = project.wf("status", "--task", task_id)
+    H.check(not ((view.facts.get("task") or {}).get("commit_violation")),
+            f"Y11：squash 后不得复活违规：{view.text()[:800]}")
+    return "Y11：放弃记录段候选被拒后完成，squash 历史不复活违规"
+
 
 
 def y12_clearance_commit_extra_is_not_success(env):
-    """Y12：清除提交自身夹带/改写时不得把清除报告成成功。"""
+    """Y12：记录段候选夹带路径时不得报告成功（也不产生事实提交）；恢复后可收口。"""
     project = _bootstrap_ready_project(env, "y12")
-    task_a, _prd, decision = _l01_task(project, "Y12 A", CALC_OK + "\n# y12\n")
+    task_id, _prd, decision = _l01_task(project, "Y12 record extra",
+                                        CALC_OK + "\n# y12\n")
     _readme_task(project, "Y12 peer")
     with open(project.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nY12 A extra README\n")
+        handle.write("\nY12 extra README\n")
+    base = project.git("rev-parse", "HEAD").stdout.strip()
+    readme_head = project.git("show", "HEAD:README.md").stdout
     hook = _git_add_u_hook(project, r"^\.wf/tasks/archive/")
     try:
-        failed = project.wf("archive", "--task", task_a, "--from-draft", decision,
+        failed = project.wf("archive", "--task", task_id, "--from-draft", decision,
                             "--quote", "确认收工", "--source", "human:tester", expect=None)
     finally:
         _remove_hook(project, hook)
     H.check(failed.code == "WF_COMMIT_NOT_AUTHORIZED",
-            f"Y12：首次必须报告越权：{failed.text()[:800]}")
+            f"Y12：必须报告越权而不是成功：{failed.text()[:800]}")
+    H.check(_commits_with_subject(project, base, "wf: record violation") == [],
+            "Y12：不得产生事实提交")
+    H.check(failed.fact("head_untouched") is True,
+            f"Y12：候选被拒时真实 HEAD 不得前移：{failed.facts}")
+    record_rel = _archived_record_rel(project, task_id)
+    H.check(f"{record_rel}/task.json" not in _head_paths(project),
+            "Y12：被拒的记录组不得进入 HEAD")
     with open(project.path("README.md"), "w", encoding="utf-8") as handle:
-        handle.write(project.git("show", "HEAD~2:README.md").stdout)
-    project.git("add", "--", "README.md")
-    project.git("commit", "-qm", "human restore README after Y12 record extra")
-    with open(project.path("README.md"), "rb") as handle:
-        baseline_readme = handle.read()
-    # 另一任务的待交付修改在清除提交期间留在工作树。
-    with open(project.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nY12 B pending README\n")
-    hook2 = _git_add_u_hook(project, r"^\.wf/tasks/archive/")
-    try:
-        clearance = project.wf("archive", "--task", task_a, expect=None)
-    finally:
-        _remove_hook(project, hook2)
-    H.check(clearance.code == "WF_COMMIT_NOT_AUTHORIZED",
-            f"Y12：清除提交夹带路径必须按违规返回：{clearance.text()[:1000]}")
-    H.check("README.md" in (clearance.fact("extra") or []),
-            f"Y12：清除提交回执必须点名夹带路径：{clearance.facts}")
-    H.expect_equal(clearance.fact("record_violation_persisted"), True,
-                   "Y12：清除提交自身的违规必须持久化")
-    H.check("README.md" in _head_paths(project, "HEAD~1"),
-            "Y12：真实清除提交必须包含夹带路径")
-    record_rel = _archived_record_rel(project, task_a) + "/task.json"
-    H.check("record_violation" in (project.git("show", f"HEAD:{record_rel}").stdout or ""),
-            "Y12：清除提交的违规事实必须进入 HEAD")
-    view = project.wf("status", "--task", task_a)
-    H.check((view.facts.get("task") or {}).get("commit_violation"),
-            f"Y12：重入必须看到清除提交的违规：{view.text()[:1000]}")
-    again = project.wf("archive", "--task", task_a, expect=None)
-    _assert_reentry_refused(again, "Y12")
-    clone = _clean_clone(project, "y12-clone")
-    H._deploy(clone)
-    cview = clone.wf("status", "--task", task_a)
-    H.check((cview.facts.get("task") or {}).get("commit_violation"),
-            f"Y12：克隆必须看到清除提交的违规：{cview.text()[:1000]}")
-    H.check(clone.wf("archive", "--task", task_a, expect=None).code != "WF_OK",
-            "Y12：克隆重入不得报告完成")
-    with open(project.path("README.md"), "wb") as handle:
-        handle.write(baseline_readme)
-    project.git("add", "--", "README.md")
-    project.git("commit", "-qm", "restore README baseline after clearance extra")
-    recovered = project.wf("archive", "--task", task_a, expect=None)
-    H.expect_equal(recovered.code, "WF_OK",
-                   f"Y12：恢复基线后应可收口：{recovered.text()[:800]}")
-    H.check("record_violation" not in
-            (project.git("show", f"HEAD:{record_rel}").stdout or ""),
+        handle.write(readme_head)
+    done = project.wf("archive", "--task", task_id, expect=None)
+    H.expect_equal(done.code, "WF_OK", f"Y12：恢复后应可完成：{done.text()[:800]}")
+    H.check("record_violation" not in (_head_text(project, f"{record_rel}/task.json") or ""),
             "Y12：恢复后不得残留 record_violation")
-    return "Y12：清除提交夹带路径时保留事实并阻断，恢复基线后可收口"
+    return "Y12：记录段候选夹带路径被拒且不产生事实提交，恢复后收口"
 
-
-def _clearance_index_lock_hook(project):
-    """只在清除提交落地后占用真实索引锁，模拟索引同步失败。"""
-    post = project.path(".git", "hooks", "post-commit")
-    with open(post, "w", encoding="utf-8") as handle:
-        handle.write("#!/bin/sh\n"
-                     "if git log -1 --format=%s | grep -q '^wf: clear record violation'; then\n"
-                     "  : > .git/index.lock\n"
-                     "fi\nexit 0\n")
-    os.chmod(post, 0o755)
-    return post
 
 
 def y13_clearance_index_sync_pending(env):
-    """Y13：清除提交已落地但索引同步失败时不得报告完成，解锁后重入修复。"""
-    summaries = []
-    # 1) 普通归档
-    project = _bootstrap_ready_project(env, "y13-archive")
-    task_id, _prd, decision = _l01_task(project, "Y13 archive", CALC_OK + "\n# y13a\n")
-    _readme_task(project, "Y13 archive peer")
+    """Y13：记录段候选被拒后重入只补记录组：不重复业务提交，用户独立暂存保持原样。"""
+    project = _bootstrap_ready_project(env, "y13")
+    task_id, _prd, decision = _l01_task(project, "Y13 record resume",
+                                        CALC_OK + "\n# y13\n")
+    _readme_task(project, "Y13 peer")
     with open(project.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nY13 archive extra README\n")
+        handle.write("\nY13 extra README\n")
+    base = project.git("rev-parse", "HEAD").stdout.strip()
+    readme_head = project.git("show", "HEAD:README.md").stdout
     hook = _git_add_u_hook(project, r"^\.wf/tasks/archive/")
     try:
         failed = project.wf("archive", "--task", task_id, "--from-draft", decision,
@@ -15879,332 +15609,102 @@ def y13_clearance_index_sync_pending(env):
     finally:
         _remove_hook(project, hook)
     H.check(failed.code == "WF_COMMIT_NOT_AUTHORIZED",
-            f"Y13 archive：首次必须报告越权：{failed.text()[:800]}")
+            f"Y13：首次必须报告越权：{failed.text()[:800]}")
+    H.check(failed.fact("head_untouched") is True,
+            f"Y13：候选被拒时真实 HEAD 不得前移：{failed.facts}")
     with open(project.path("README.md"), "w", encoding="utf-8") as handle:
-        handle.write(project.git("show", "HEAD~2:README.md").stdout)
-    project.git("add", "--", "README.md")
-    project.git("commit", "-qm", "human restore README after Y13 archive extra")
-    base = project.git("rev-parse", "HEAD").stdout.strip()
-    with open(project.path("user-staged.txt"), "w", encoding="utf-8") as handle:
-        handle.write("user independent staging\n")
-    project.git("add", "user-staged.txt")
-    post = _clearance_index_lock_hook(project)
-    try:
-        first = project.wf("archive", "--task", task_id, expect=None)
-    finally:
-        _remove_hook(project, post)
-    H.expect_equal(first.code, "WF_PERSISTENCE_FAILED",
-                   f"Y13 archive：清除提交后索引同步失败不得报告完成：{first.text()[:1000]}")
-    H.expect_equal(first.facts.get("index_sync_pending"), True,
-                   "Y13 archive：必须保留索引同步待办事实")
-    H.check(isinstance(first.facts.get("commit"), str) and len(first.facts.get("commit")) == 40,
-            f"Y13 archive：必须保留已落地的清除提交身份：{first.facts}")
-    record_rel = _archived_record_rel(project, task_id) + "/task.json"
-    H.check(record_rel in (first.facts.get("paths") or []),
-            f"Y13 archive：必须保留受影响记录路径：{first.facts.get('paths')}")
-    H.expect_equal(first.facts.get("record_violation_disposed_persisted"), True,
-                   "Y13 archive：清除事实本身已入库")
-    H.check(os.path.exists(project.path(".git", "index.lock")),
-            "Y13 archive：夹具必须真实占用索引锁")
-    os.remove(project.path(".git", "index.lock"))
-    ready = project.wf("ready")
-    pending = [item for item in (ready.facts.get("pending_records") or [])
-               if isinstance(item, dict) and item.get("task") == task_id]
-    H.check(pending and pending[0].get("state") == "pending",
-            f"Y13 archive：索引同步待办期间 ready 必须列出该任务：{ready.facts.get('pending_records')}")
-    H.check("A  user-staged.txt" in project.git("status", "--porcelain").stdout,
-            "Y13 archive：用户独立暂存必须保留")
-    again = project.wf("archive", "--task", task_id, expect=None)
-    H.expect_equal(again.code, "WF_OK", f"Y13 archive：解锁后重入应修复索引：{again.text()[:800]}")
-    H.expect_equal((again.facts.get("archive_persisted") or {}).get("persisted"), True,
-                   "Y13 archive：重入后必须完成结算")
-    H.check(len(_commits_with_subject(project, base, "wf: clear record violation")) == 1,
-            "Y13 archive：清除提交只允许一次")
-    H.check("A  user-staged.txt" in project.git("status", "--porcelain").stdout,
-            "Y13 archive：重入后用户独立暂存仍必须保留")
-    summaries.append("archive")
+        handle.write(readme_head)
+    # 用户另有独立暂存：记录组续做不得覆盖它
+    with open(project.path("other.txt"), "w", encoding="utf-8") as handle:
+        handle.write("user staged content\n")
+    project.git("add", "--", "other.txt")
+    staged_before = project.git("show", ":other.txt").stdout
+    done = project.wf("archive", "--task", task_id, expect=None)
+    H.expect_equal(done.code, "WF_OK", f"Y13：恢复后应可完成：{done.text()[:800]}")
+    H.expect_equal(project.git("show", ":other.txt").stdout, staged_before,
+                   "Y13：用户独立暂存必须原样保留")
+    H.check("other.txt" not in _head_paths(project),
+            "Y13：用户暂存路径不得被记录组提交带上")
+    H.expect_equal(len(_commits_with_subject(project, base, f"wf: complete {task_id}")), 1,
+                   "Y13：重入只补记录组，不重复业务提交")
+    return "Y13：记录段候选被拒后重入只补记录组，用户独立暂存与业务提交边界不变"
 
-    # 2) 放弃
-    project2 = _bootstrap_ready_project(env, "y13-abandon")
-    task_id2, _prd2, _dec2 = _n03_task(project2, "Y13 abandon", "y13b")
-    _readme_task(project2, "Y13 abandon peer")
-    with open(project2.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nY13 abandon extra README\n")
-    dec_rel, disp_rel = _r01_abandon_files(project2, task_id2)
-    hook2 = _git_add_u_hook(project2, r"^\.wf/tasks/archive/")
-    try:
-        failed2 = project2.wf("task-abandon", "--task", task_id2, "--decision", dec_rel,
-                              "--disposition", disp_rel, expect=None)
-    finally:
-        _remove_hook(project2, hook2)
-    H.check(failed2.code == "WF_COMMIT_NOT_AUTHORIZED",
-            f"Y13 abandon：首次必须报告越权：{failed2.text()[:800]}")
-    with open(project2.path("README.md"), "w", encoding="utf-8") as handle:
-        handle.write(project2.git("show", "HEAD~2:README.md").stdout)
-    project2.git("add", "--", "README.md")
-    project2.git("commit", "-qm", "human restore README after Y13 abandon extra")
-    base2 = project2.git("rev-parse", "HEAD").stdout.strip()
-    with open(project2.path("user-staged.txt"), "w", encoding="utf-8") as handle:
-        handle.write("user independent staging\n")
-    project2.git("add", "user-staged.txt")
-    post2 = _clearance_index_lock_hook(project2)
-    try:
-        first2 = project2.wf("task-abandon", "--task", task_id2, expect=None)
-    finally:
-        _remove_hook(project2, post2)
-    H.expect_equal(first2.code, "WF_PERSISTENCE_FAILED",
-                   f"Y13 abandon：清除提交后索引同步失败不得报告完成：{first2.text()[:1000]}")
-    H.expect_equal(first2.facts.get("index_sync_pending"), True,
-                   "Y13 abandon：必须保留索引同步待办事实")
-    H.check(isinstance(first2.facts.get("commit"), str)
-            and len(first2.facts.get("commit")) == 40,
-            f"Y13 abandon：必须保留已落地的清除提交身份：{first2.facts}")
-    H.check(os.path.exists(project2.path(".git", "index.lock")),
-            "Y13 abandon：夹具必须真实占用索引锁")
-    os.remove(project2.path(".git", "index.lock"))
-    ready2 = project2.wf("ready")
-    pending2 = [item for item in (ready2.facts.get("pending_records") or [])
-                if isinstance(item, dict) and item.get("task") == task_id2]
-    H.check(pending2 and pending2[0].get("state") == "pending",
-            f"Y13 abandon：索引同步待办期间 ready 必须列出该任务："
-            f"{ready2.facts.get('pending_records')}")
-    H.check("A  user-staged.txt" in project2.git("status", "--porcelain").stdout,
-            "Y13 abandon：用户独立暂存必须保留")
-    again2 = project2.wf("task-abandon", "--task", task_id2, expect=None)
-    H.expect_equal(again2.code, "WF_OK",
-                   f"Y13 abandon：解锁后重入应修复索引：{again2.text()[:800]}")
-    H.expect_equal(again2.facts.get("terminal"), "abnormal",
-                   "Y13 abandon：重入后终态保持异常归档")
-    H.expect_equal(again2.facts.get("record_persisted"), True,
-                   "Y13 abandon：重入后必须完成结算")
-    H.check(len(_commits_with_subject(project2, base2, "wf: clear record violation")) == 1,
-            "Y13 abandon：清除提交只允许一次")
-    H.check("A  user-staged.txt" in project2.git("status", "--porcelain").stdout,
-            "Y13 abandon：重入后用户独立暂存仍必须保留")
-    summaries.append("abandon")
-    return "Y13：" + "、".join(summaries) + " 的清除提交索引同步失败均按未完成返回，解锁后重入修复"
-
-
-def _clearance_reject_hook(project):
-    msg = project.path(".git", "hooks", "commit-msg")
-    with open(msg, "w", encoding="utf-8") as handle:
-        handle.write("#!/bin/sh\n"
-                     "grep -q '^wf: clear record violation' \"$1\" && exit 1\n"
-                     "exit 0\n")
-    os.chmod(msg, 0o755)
-    return msg
 
 
 def y14_clearance_commit_rejected_not_complete(env):
-    """Y14：项目拒绝清除提交时两个入口都不得报告完成，修正规则后可关闭并保持完成。"""
-    summaries = []
-    # 1) 普通归档
-    project = _bootstrap_ready_project(env, "y14-archive")
-    task_id, _prd, decision = _l01_task(project, "Y14 archive", CALC_OK + "\n# y14a\n")
-    _readme_task(project, "Y14 archive peer")
-    with open(project.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nY14 archive extra README\n")
+    """Y14：项目提交消息规则拒绝记录提交时不绕过（HEAD 不前移），修正规则后重入收口。"""
+    project = _bootstrap_ready_project(env, "y14")
+    task_id, _prd, decision = _l01_task(project, "Y14 record msg rejected",
+                                        CALC_OK + "\n# y14\n")
     base = project.git("rev-parse", "HEAD").stdout.strip()
-    hook = _git_add_u_hook(project, r"^\.wf/tasks/archive/")
+    msg = project.path(".git", "hooks", "commit-msg")
+    with open(msg, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\ngrep -q '^wf: archive' \"$1\" && exit 1\nexit 0\n")
+    os.chmod(msg, 0o755)
     try:
         failed = project.wf("archive", "--task", task_id, "--from-draft", decision,
                             "--quote", "确认收工", "--source", "human:tester", expect=None)
     finally:
-        _remove_hook(project, hook)
-    H.check(failed.code == "WF_COMMIT_NOT_AUTHORIZED",
-            f"Y14 archive：首次必须报告越权：{failed.text()[:800]}")
-    with open(project.path("README.md"), "w", encoding="utf-8") as handle:
-        handle.write(project.git("show", "HEAD~2:README.md").stdout)
-    project.git("add", "--", "README.md")
-    project.git("commit", "-qm", "human restore README after Y14 archive extra")
-    base_restore = project.git("rev-parse", "HEAD").stdout.strip()
-    reject = _clearance_reject_hook(project)
-    try:
-        blocked = project.wf("archive", "--task", task_id, expect=None)
-    finally:
-        _remove_hook(project, reject)
-    H.expect_equal(blocked.code, "WF_PERSISTENCE_FAILED",
-                   f"Y14 archive：清除提交被拒绝不得报告完成：{blocked.text()[:1000]}")
-    H.expect_equal(blocked.facts.get("record_violation_disposed_persisted"), False,
-                   "Y14 archive：必须如实报告处置尚未入库")
-    record_rel = _archived_record_rel(project, task_id) + "/task.json"
-    H.check("record_violation" in (project.git("show", f"HEAD:{record_rel}").stdout or ""),
-            "Y14 archive：拒绝时 HEAD 必须仍保留旧事实")
-    view = project.wf("status", "--task", task_id)
-    H.check((view.facts.get("task") or {}).get("clearance_pending") is True,
-            f"Y14 archive：status 必须报告清除待办：{view.text()[:1000]}")
-    H.check("关闭" in (view.next or "") and "archive --task" in (view.next or ""),
-            f"Y14 archive：status next 必须给出重入命令：{view.next!r}")
-    ready = project.wf("ready")
-    pending = [item for item in (ready.facts.get("pending_records") or [])
-               if isinstance(item, dict) and item.get("task") == task_id]
-    H.check(pending and pending[0].get("clearance_pending") is True,
-            f"Y14 archive：ready 必须发现清除待办：{ready.facts.get('pending_records')}")
+        _remove_hook(project, msg)
+    H.check(failed.code == "WF_PERSISTENCE_FAILED",
+            f"Y14：记录提交被项目规则拒绝时必须失败：{failed.text()[:800]}")
+    H.check(failed.fact("head_untouched") is True,
+            f"Y14：提交被拒时真实 HEAD 不得前移：{failed.facts}")
+    record_rel = _archived_record_rel(project, task_id)
+    H.check(f"{record_rel}/task.json" not in _head_paths(project),
+            "Y14：不得绕过项目规则写入记录")
     done = project.wf("archive", "--task", task_id, expect=None)
-    H.expect_equal(done.code, "WF_OK",
-                   f"Y14 archive：修正提交规则后重入应完成：{done.text()[:800]}")
-    H.expect_equal((done.facts.get("archive_persisted") or {})
-                   .get("record_violation_disposed_persisted"), True,
-                   "Y14 archive：重入必须关闭旧事实")
-    H.check("record_violation" not in (project.git("show", f"HEAD:{record_rel}").stdout or ""),
-            "Y14 archive：关闭后 HEAD 不得保留旧事实")
-    H.check(len(_commits_with_subject(project, base_restore,
-                                      "wf: clear record violation")) == 1,
-            "Y14 archive：清除提交只允许一次")
-    task_b = _readme_task(project, "Y14 archive B")
-    with open(project.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nY14 archive B legitimate README\n")
-    project.wf("task-check", "--task", task_b, "--self-review", "README 更新")
-    H.archive(project, task_b)
-    project.git("reset", "--soft", base)
-    project.git("commit", "-qm", "squash after Y14 archive clearance")
-    clone = _clean_clone(project, "y14-archive-clone")
-    H._deploy(clone)
-    cview = clone.wf("status", "--task", task_id)
-    H.check(not ((cview.facts.get("task") or {}).get("commit_violation")),
-            f"Y14 archive：squash 后克隆不得复活旧违规：{cview.text()[:1000]}")
-    H.expect_equal(clone.wf("archive", "--task", task_id, expect=None).code, "WF_OK",
-                   "Y14 archive：squash 后克隆中原归档操作仍应完成")
-    summaries.append("archive")
+    H.expect_equal(done.code, "WF_OK", f"Y14：修正规则后应可完成：{done.text()[:800]}")
+    H.expect_equal((done.facts.get("archive_persisted") or {}).get("persisted"), True,
+                   "Y14：修正规则后必须持久化")
+    return "Y14：项目提交消息规则拒绝记录提交时不绕过，修正规则后重入收口"
 
-    # 2) 放弃
-    project2 = _bootstrap_ready_project(env, "y14-abandon")
-    task_id2, _prd2, _dec2 = _n03_task(project2, "Y14 abandon", "y14b")
-    _readme_task(project2, "Y14 abandon peer")
-    with open(project2.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nY14 abandon extra README\n")
-    base2 = project2.git("rev-parse", "HEAD").stdout.strip()
-    dec_rel, disp_rel = _r01_abandon_files(project2, task_id2)
-    hook2 = _git_add_u_hook(project2, r"^\.wf/tasks/archive/")
-    try:
-        failed2 = project2.wf("task-abandon", "--task", task_id2, "--decision", dec_rel,
-                              "--disposition", disp_rel, expect=None)
-    finally:
-        _remove_hook(project2, hook2)
-    H.check(failed2.code == "WF_COMMIT_NOT_AUTHORIZED",
-            f"Y14 abandon：首次必须报告越权：{failed2.text()[:800]}")
-    with open(project2.path("README.md"), "w", encoding="utf-8") as handle:
-        handle.write(project2.git("show", "HEAD~2:README.md").stdout)
-    project2.git("add", "--", "README.md")
-    project2.git("commit", "-qm", "human restore README after Y14 abandon extra")
-    base_restore2 = project2.git("rev-parse", "HEAD").stdout.strip()
-    reject2 = _clearance_reject_hook(project2)
-    try:
-        blocked2 = project2.wf("task-abandon", "--task", task_id2, expect=None)
-    finally:
-        _remove_hook(project2, reject2)
-    H.expect_equal(blocked2.code, "WF_PERSISTENCE_FAILED",
-                   f"Y14 abandon：清除提交被拒绝不得报告完成：{blocked2.text()[:1000]}")
-    H.expect_equal(blocked2.facts.get("record_violation_disposed_persisted"), False,
-                   "Y14 abandon：必须如实报告处置尚未入库")
-    record_rel2 = _archived_record_rel(project2, task_id2) + "/task.json"
-    H.check("record_violation" in (project2.git("show", f"HEAD:{record_rel2}").stdout or ""),
-            "Y14 abandon：拒绝时 HEAD 必须仍保留旧事实")
-    view2 = project2.wf("status", "--task", task_id2)
-    H.check((view2.facts.get("task") or {}).get("clearance_pending") is True,
-            f"Y14 abandon：status 必须报告清除待办：{view2.text()[:1000]}")
-    H.check("关闭" in (view2.next or "") and "task-abandon --task" in (view2.next or ""),
-            f"Y14 abandon：status next 必须给出重入命令：{view2.next!r}")
-    ready2 = project2.wf("ready")
-    pending2 = [item for item in (ready2.facts.get("pending_records") or [])
-                if isinstance(item, dict) and item.get("task") == task_id2]
-    H.check(pending2 and pending2[0].get("clearance_pending") is True,
-            f"Y14 abandon：ready 必须发现清除待办：{ready2.facts.get('pending_records')}")
-    done2 = project2.wf("task-abandon", "--task", task_id2, expect=None)
-    H.expect_equal(done2.code, "WF_OK",
-                   f"Y14 abandon：修正提交规则后重入应完成：{done2.text()[:800]}")
-    H.expect_equal(done2.facts.get("record_violation_disposed_persisted"), True,
-                   "Y14 abandon：重入必须关闭旧事实")
-    H.expect_equal(done2.facts.get("terminal"), "abnormal",
-                   "Y14 abandon：终态保持异常归档")
-    H.check("record_violation" not in (project2.git("show", f"HEAD:{record_rel2}").stdout or ""),
-            "Y14 abandon：关闭后 HEAD 不得保留旧事实")
-    H.check(len(_commits_with_subject(project2, base_restore2,
-                                      "wf: clear record violation")) == 1,
-            "Y14 abandon：清除提交只允许一次")
-    task_b2 = _readme_task(project2, "Y14 abandon B")
-    with open(project2.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nY14 abandon B legitimate README\n")
-    project2.wf("task-check", "--task", task_b2, "--self-review", "README 更新")
-    H.archive(project2, task_b2)
-    project2.git("reset", "--soft", base2)
-    project2.git("commit", "-qm", "squash after Y14 abandon clearance")
-    clone2 = _clean_clone(project2, "y14-abandon-clone")
-    H._deploy(clone2)
-    cview2 = clone2.wf("status", "--task", task_id2)
-    H.check(not ((cview2.facts.get("task") or {}).get("commit_violation")),
-            f"Y14 abandon：squash 后克隆不得复活旧违规：{cview2.text()[:1000]}")
-    again2 = clone2.wf("task-abandon", "--task", task_id2, expect=None)
-    H.expect_equal(again2.code, "WF_OK",
-                   "Y14 abandon：squash 后克隆中原放弃操作仍应完成")
-    H.expect_equal(again2.facts.get("terminal"), "abnormal",
-                   "Y14 abandon：克隆中终态保持异常归档")
-    summaries.append("abandon")
-    return "Y14：" + "、".join(summaries) + " 的清除提交被拒绝时均不报告完成，修正规则后可关闭并保持完成"
 
 
 def y15_parent_waits_child_clearance(env):
-    """Y15：子任务违规关闭提交未完成时，父实例不得冻结旧子记录快照或报告完成。"""
+    """Y15：子任务记录组被拒后父实例不得宣称完整（run advance 不记 satisfied）；
+    补齐子记录后可推进并 run finish 收口。"""
     project = _bootstrap_ready_project(env, "y15")
     run_id = _create_instance(project)
     project.wf("run", "advance", "--run", run_id)
     task_id = _cursor_task_id(project, run_id)
-    plan_rel = _terminate_plan(project, run_id, [task_id])
-    decision_rel = _run_commit_decision(project, run_id, "终止记录组")
+    _instance_task_prd(project, task_id, "Y15 step", "补注释")
+    H.approve(project, task_id, draft_name="approve.json")
+    project.wf("task-start", "--task", task_id)
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_TOUCHED)
+    project.wf("task-check", "--task", task_id, "--self-review", "实例步骤检查")
+    draft_rel = f".wf/.runtime/drafts/{task_id}/y15-finish.json"
+    draft = project.wf("archive", "--task", task_id, "--draft", "--out", draft_rel)
+    decision_child = project.fill_draft(draft.fact("written") or draft_rel, "确认收工")
+    readme_head = project.git("show", "HEAD:README.md").stdout
     with open(project.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nY15 child extra README\n")
+        handle.write("\nY15 extra README\n")
     hook = _git_add_u_hook(project, r"^\.wf/tasks/archive/")
     try:
-        first = project.wf("run", "terminate", "--run", run_id, "--plan", plan_rel,
-                           "--decision", decision_rel, expect=None)
+        failed = project.wf("archive", "--task", task_id, "--from-draft", decision_child,
+                            "--quote", "确认收工", "--source", "human:tester", expect=None)
     finally:
         _remove_hook(project, hook)
-    H.check(first.code == "WF_COMMIT_NOT_AUTHORIZED",
-            f"Y15：子任务记录段越权必须报告：{first.text()[:800]}")
+    H.check(failed.code == "WF_COMMIT_NOT_AUTHORIZED",
+            f"Y15：子任务记录段候选必须被拒：{failed.text()[:800]}")
+    # 子记录未入库：实例推进不得把该步骤记成 satisfied，也不得宣称完整
+    advance = project.wf("run", "advance", "--run", run_id, expect=None)
+    H.check(advance.code != "WF_OK",
+            f"Y15：子任务记录未入库时 run advance 不得推进：{advance.text()[:800]}")
+    H.check("archive --task" in (advance.next or ""),
+            f"Y15：必须指向子任务记录续做入口：{advance.next!r}")
     with open(project.path("README.md"), "w", encoding="utf-8") as handle:
-        handle.write(project.git("show", "HEAD~2:README.md").stdout)
-    project.git("add", "--", "README.md")
-    project.git("commit", "-qm", "human restore README after Y15 child extra")
-    run_record = f".wf/workflow-runs/{run_id}.json"
-    child_record = _archived_record_rel(project, task_id) + "/task.json"
-    base = project.git("rev-parse", "HEAD").stdout.strip()
-    reject = _clearance_reject_hook(project)
-    try:
-        blocked = project.wf("run", "terminate", "--run", run_id, "--plan", plan_rel,
-                             "--decision", decision_rel, expect=None)
-    finally:
-        _remove_hook(project, reject)
-    H.expect_equal(blocked.code, "WF_PERSISTENCE_FAILED",
-                   f"Y15：子任务关闭提交被拒时父实例不得完成：{blocked.text()[:1000]}")
-    H.expect_equal(blocked.fact("stage"), "terminate.child_record",
-                   "Y15：父实例必须停在子记录段")
-    H.expect_equal(blocked.fact("record_persisted"), False,
-                   "Y15：父记录不得在子任务关闭前冻结")
-    H.check(_head_text(project, run_record) is None,
-            "Y15：子任务关闭提交未完成时父实例记录不得入库")
-    children = blocked.fact("children") or []
-    H.check(any(item.get("task") == task_id and item.get("clearance_pending") is True
-                for item in children if isinstance(item, dict)),
-            f"Y15：父实例必须点名子任务清除待办：{children}")
-    child_view = project.wf("status", "--task", task_id)
-    H.check((child_view.facts.get("task") or {}).get("clearance_pending") is True,
-            f"Y15：子任务状态必须报告清除待办：{child_view.text()[:1000]}")
-    ready = project.wf("ready")
-    H.check(task_id in json.dumps(ready.facts, ensure_ascii=False),
-            "Y15：ready 必须发现子任务清除待办")
-    done = project.wf("run", "terminate", "--run", run_id, "--plan", plan_rel,
-                      "--decision", decision_rel, expect=None)
-    H.expect_equal(done.code, "WF_OK",
-                   f"Y15：修正提交规则后父实例应完成：{done.text()[:1000]}")
-    H.expect_equal(done.fact("persisted"), True, "Y15：父实例必须完整持久化")
-    H.check("record_violation" not in (project.git("show", f"HEAD:{child_record}").stdout or ""),
-            "Y15：子任务关闭后 HEAD 不得残留旧事实")
-    H.check(len(_commits_with_subject(project, base,
-                                      "wf: clear record violation")) == 1,
-            "Y15：子任务清除提交只允许一次")
-    H.expect_equal((project.wf("status", "--run", run_id).facts.get("run") or {})
-                   .get("complete"), True, "Y15：父实例视图必须报完整")
-    return "Y15：父实例在子任务违规关闭提交完成前不冻结快照、不报完成，修正规则后可收口"
+        handle.write(readme_head)
+    restored = project.wf("archive", "--task", task_id, expect=None)
+    H.expect_equal(restored.code, "WF_OK", f"Y15：补齐子任务记录组应可完成：{restored.text()[:800]}")
+    advanced = project.wf("run", "advance", "--run", run_id)
+    H.expect_equal(advanced.code, "WF_OK", f"Y15：补齐后 run advance 应可推进：{advanced.text()[:800]}")
+    decision, _records = _finish_decision(project, run_id, name="y15-finish.json")
+    done = project.wf("run", "finish", "--run", run_id, "--decision", decision, expect=None)
+    H.expect_equal(done.code, "WF_OK", f"Y15：子记录补齐后 run finish 应可收口：{done.text()[:800]}")
+    H.expect_equal(done.fact("persisted"), True, "Y15：收口后必须完整持久化")
+    return "Y15：子任务记录组被拒时父实例不推进/不宣称完整，补齐后 run finish 收口"
 
 
 def a4_internal_review_visibility(env):
@@ -17097,6 +16597,674 @@ def z02_creation_draft_next_navigation(env):
     return "creation-draft → authorization-draft → run create 按回显 next 走通"
 
 
+# --------------------------------------------------- 2027-01-01 A3/A4/A5 有限修正
+
+
+def w01_effective_config_drift_navigation(env):
+    """A3：基线/配置偏离批准摘要时普通任务全停，status/ready 指向可执行恢复路线。"""
+    project = _bootstrap_ready_project(env, "w01")
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "漂移前建的任务")
+    task_id = created.fact("task_id")
+    H.write_prd(project, created, BUGFIX_PRD)
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_OK + "\n# w01 delivered\n")
+
+    # 批准之后直接改基线：普通任务被拒，且出口/导航必须可执行
+    baseline_path = project.path(".wf", "baseline.md")
+    with open(baseline_path, "a", encoding="utf-8") as handle:
+        handle.write("\n<!-- drift: 未批准修改 -->\n")
+    blocked = project.wf("task-check", "--task", task_id, expect=None)
+    H.expect_equal(blocked.code, "WF_CAPABILITY_UNAVAILABLE",
+                   f"W01：基线漂移后普通任务 Check 必须被拒：{blocked.text()[:600]}")
+    H.check(".wf/baseline.md" in (blocked.fact("changed_after_approval") or []),
+            f"W01：阻断事实必须点名被改动的基线：{blocked.facts}")
+    exits = " ".join(str(item) for item in (blocked.fact("exits") or []))
+    for label, text in (("出口", exits), ("next", blocked.next or "")):
+        H.check(".wf/baseline.md" in text and "facts.approved" in text,
+                f"W01 {label}：恢复路线必须点名被改文件与已批准摘要：{text}")
+        H.check("git checkout -- .wf/baseline.md" not in text,
+                f"W01 {label}：恢复路线不得建议取索引内容的 git checkout --：{text}")
+        H.check("task-new --kind bootstrap --title <标题>" in text,
+                f"W01 {label}：接入任务命令必须带必填 --title：{text}")
+        H.check("task-approve --task <id> --decision" in text,
+                f"W01 {label}：必须给出批准步骤（带对象与决定文件）：{text}")
+        H.check("task-start --task <id>" in text,
+                f"W01 {label}：必须给出开工步骤（带对象）：{text}")
+        H.check("--files .wf/baseline.md,.wf/project-config.json --preview" in text,
+                f"W01 {label}：baseline-apply 必须给出 --files 与 --preview：{text}")
+        H.check("--files .wf/baseline.md,.wf/project-config.json --decision" in text,
+                f"W01 {label}：baseline-apply 正式应用必须给出 --files 与 --decision：{text}")
+
+    for label, args in (("status --task", ("status", "--task", task_id)),
+                        ("status --short", ("status", "--task", task_id, "--short")),
+                        ("status（无对象）", ("status",)),
+                        ("ready", ("ready",))):
+        view = project.wf(*args)
+        H.check(bool(view.facts.get("effective_config")),
+                f"W01 {label}：必须投影 effective_config 事实：{view.text()[:800]}")
+        text = view.next or ""
+        H.check(".wf/baseline.md" in text and "facts.approved" in text,
+                f"W01 {label}：next 必须点名被改文件与已批准摘要：{text!r}")
+        H.check("task-new --kind bootstrap --title <标题>" in text,
+                f"W01 {label}：next 必须给出带 --title 的接入任务命令：{text!r}")
+        H.check("baseline-apply --task <id> --files .wf/baseline.md,.wf/project-config.json "
+                "--preview" in text,
+                f"W01 {label}：next 必须给出可照抄的 baseline-apply 预览命令：{text!r}")
+        H.check("task-check" not in text,
+                f"W01 {label}：不得推荐会被拒的 task-check：{text!r}")
+
+    # 新普通任务在漂移期间同样被拒（不推荐必被拒的 task-new）
+    new_ordinary = project.wf("task-new", "--kind", "ordinary", "--title", "漂移期新任务",
+                              expect=None)
+    H.expect_equal(new_ordinary.code, "WF_CAPABILITY_UNAVAILABLE",
+                   f"W01：漂移期间普通任务创建必须被拒：{new_ordinary.text()[:600]}")
+
+    # 路线 1：误改 → 只把被改文件恢复为已批准字节（用户把漂移暂存也不受影响：不取索引内容）
+    project.git("add", "--", ".wf/baseline.md")
+    H.check(bool(_index_entry(project, ".wf/baseline.md")),
+            "W01：夹具必须让索引里有漂移后的暂存（索引≠已批准字节）")
+    with open(baseline_path, "w", encoding="utf-8") as handle:
+        handle.write(project.git("show", "HEAD:.wf/baseline.md").stdout)
+    project.git("reset", "-q", "HEAD", "--", ".wf/baseline.md")
+    view_after = project.wf("status", "--task", task_id)
+    H.check(not view_after.facts.get("effective_config"),
+            f"W01：恢复原字节后不得再报 effective_config 问题：{view_after.text()[:600]}")
+    H.check("git checkout --" not in (view_after.next or ""),
+            f"W01：恢复后 next 不得仍是恢复路线：{view_after.next!r}")
+    checked = project.wf("task-check", "--task", task_id, "--self-review", "基线恢复后重检")
+    H.expect_equal(checked.code, "WF_OK", f"W01：恢复原字节后普通任务 Check 应可执行：{checked.text()[:600]}")
+    archived = H.archive(project, task_id)
+    H.expect_equal(archived.code, "WF_OK", f"W01：恢复后归档应可完成：{archived.text()[:600]}")
+
+    # 路线 2：保留修改 → bootstrap 任务重新批准后普通任务恢复
+    with open(baseline_path, "a", encoding="utf-8") as handle:
+        handle.write("\n<!-- drift-2: 需要保留的修改 -->\n")
+    created2 = project.wf("task-new", "--kind", "ordinary", "--title", "漂移期普通任务",
+                          expect=None)
+    H.expect_equal(created2.code, "WF_CAPABILITY_UNAVAILABLE",
+                   "W01：保留修改时普通任务仍被拒")
+    recovery = project.wf("task-new", "--kind", "bootstrap", "--title", "重新批准基线")
+    bootstrap_id = recovery.fact("task_id")
+    H.check(bootstrap_id, f"W01：漂移期间必须能建 bootstrap 任务：{recovery.text()[:600]}")
+    # 在途接入任务还在 Plan 且未批准：继续它，且必须先批准规划再开工
+    plan_view = project.wf("status", "--task", task_id)
+    plan_text = plan_view.next or ""
+    H.check(f"--task {bootstrap_id}" in plan_text
+            and "task-new --kind bootstrap" not in plan_text,
+            f"W01：接入任务未批准时 next 必须继续它而不是新建：{plan_text!r}")
+    H.check(f"task-approve --task {bootstrap_id}" in plan_text
+            and f"task-start --task {bootstrap_id}" in plan_text,
+            f"W01：接入任务未批准时 next 必须先批准规划再开工：{plan_text!r}")
+    H.write_prd(project, recovery, BOOTSTRAP_PRD)
+    H.approve(project, bootstrap_id, quote="批准重新接入基线")
+    # 已批准、尚未开工：只差开工，不得再让 AI 去批准一次（会被拒）
+    approved_view = project.wf("status", "--task", task_id)
+    approved_text = approved_view.next or ""
+    H.check(f"--task {bootstrap_id}" in approved_text
+            and f"task-approve --task {bootstrap_id}" not in approved_text,
+            f"W01：接入任务已批准未开工时 next 不得再要求批准：{approved_text!r}")
+    H.check(f"task-start --task {bootstrap_id}" in approved_text,
+            f"W01：接入任务已批准未开工时 next 必须给出开工命令：{approved_text!r}")
+    project.wf("task-start", "--task", bootstrap_id)
+    # 在途接入任务开工后再次偏离：导航必须继续它（新建会被 WF_TARGET_COLLISION 拒绝）
+    with open(baseline_path, "a", encoding="utf-8") as handle:
+        handle.write("\n<!-- drift-3: 接入任务开工后再改 -->\n")
+    for label, args in (("status --task", ("status", "--task", task_id)),
+                        ("ready", ("ready",))):
+        view = project.wf(*args)
+        text = view.next or ""
+        H.check(f"--task {bootstrap_id}" in text,
+                f"W01 {label}：已有在途接入任务时 next 必须带它的 id：{text!r}")
+        H.check("task-new --kind bootstrap" not in text,
+                f"W01 {label}：已有在途接入任务时不得再引导新建：{text!r}")
+        H.check(f"task-approve --task {bootstrap_id}" not in text
+                and f"task-start --task {bootstrap_id}" not in text,
+                f"W01 {label}：接入任务已开工时 next 不得再列必被拒的批准/开工步骤：{text!r}")
+        H.check("baseline-apply --task " + bootstrap_id in text,
+                f"W01 {label}：next 必须给出继续该任务的 baseline-apply 命令：{text!r}")
+    applied = H.baseline_apply(project, bootstrap_id, BASELINE_FILES)
+    H.check("task-check" in (applied.next or ""),
+            f"W01：bootstrap baseline-apply 后 next 应指向重检：{applied.next!r}")
+    project.wf("task-check", "--task", bootstrap_id,
+               "--self-review", "重新批准基线内容")
+    H.archive(project, bootstrap_id)
+    ordinary_again = project.wf("task-new", "--kind", "ordinary", "--title", "重新批准后的普通任务")
+    ordinary_id = ordinary_again.fact("task_id")
+    H.check(ordinary_id, f"W01：重新批准后普通任务应可创建：{ordinary_again.text()[:600]}")
+    view_final = project.wf("status", "--task", ordinary_id)
+    H.check(not view_final.facts.get("effective_config"),
+            f"W01：重新批准后普通任务不再报有效配置问题：{view_final.text()[:600]}")
+    return "W01：基线漂移时普通任务被拒、status/ready 指向可执行恢复路线，恢复原字节与重新批准两条路都可达"
+
+
+MANUAL_PR_BLOCK = H.plan_block(
+    ["src/calc.py"],
+    [{"id": "a1", "statement": "实现与人工核对说明一致", "verification_ids": ["v1", "v2"]}],
+    [{"id": "v1",
+      "invocation": {"kind": "argv",
+                     "argv": ["python3", "-m", "unittest", "discover", "-s", "tests", "-t", "."]},
+      "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"},
+     {"id": "v2",
+      "invocation": {"kind": "manual", "criterion": "人对照 README 核对实现说明"},
+      "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"},
+     {"id": "v3",
+      "invocation": {"kind": "manual", "criterion": "可选补充：人核对注释风格（未被引用、非必需）"},
+      "cwd": ".", "input_refs": [], "required": False, "consume_at": "check"},
+     {"id": "v4",
+      "invocation": {"kind": "manual", "criterion": "可由 AI 给可核观察证据的验收项"},
+      "cwd": ".", "input_refs": [], "required": True, "observation_allowed": True,
+      "consume_at": "check"}],
+)
+
+MANUAL_PRD = H.prd(
+    "带人工验收项的修复",
+    "修复 `src/calc.py` 的求和实现；人工验收项由人确认。",
+    "- `src/calc.py`",
+    "只改一行实现；人工验收项在 Check 时由人给出答复。",
+    "不改测试断言、不改 README。",
+    MANUAL_PR_BLOCK,
+)
+
+
+def w02_manual_prepare_next(env):
+    """A4：人工验收项待办时 prepare 的 next 指向人工验收决定入口，不说"可直接定稿"。"""
+    project = _bootstrap_ready_project(env, "w02")
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "人工验收项待办")
+    task_id = created.fact("task_id")
+    H.write_prd(project, created, MANUAL_PRD)
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_OK + "\n# w02 manual\n")
+    prepared = project.wf("task-check", "--task", task_id, "--prepare")
+    next_text = prepared.next or ""
+    H.check("可直接定稿" not in next_text,
+            f"W02：人工验收项待办时不得说可直接定稿：{next_text!r}")
+    H.check(f"--task {task_id}" in next_text,
+            f"W02：next 必须带 --task <id>：{next_text!r}")
+    H.check("--decision-draft" in next_text and "--finalize" in next_text,
+            f"W02：next 必须指向人工验收决定草稿与定稿入口：{next_text!r}")
+    H.check("v2" in next_text, f"W02：next 必须点名待办的人工验收项：{next_text!r}")
+    H.check("v4" in next_text, f"W02：next 必须点名待办的人工验收项 v4：{next_text!r}")
+    H.check("observation_allowed" in next_text,
+            f"W02：声明 observation_allowed 的项必须说明可给可核观察证据：{next_text!r}")
+    H.check("v3" not in next_text,
+            f"W02：可选且未被引用的 manual 项不是待办：{next_text!r}")
+    H.expect_equal(prepared.fact("manual_deferred"), ["v2", "v4"],
+                   f"W02：manual_deferred 必须与定稿判据一致（不含可选未引用项）：{prepared.facts}")
+    H.expect_equal(prepared.fact("manual_observation_allowed"), ["v4"],
+                   f"W02：manual_observation_allowed 必须列出可观察项：{prepared.facts}")
+    # 照抄 next 的 --decision-draft 入口确实可执行
+    draft_rel = f".wf/.runtime/drafts/{task_id}/decision.json"
+    draft = project.wf("task-check", "--task", task_id, "--decision-draft", "--out", draft_rel)
+    H.check(bool(draft.fact("written") or draft.fact("path")),
+            f"W02：人工验收决定草稿必须可生成：{draft.text()[:600]}")
+
+    # 人工验收与必需 TDD 证据并存：prepare 的 next 必须同时列出两个定稿前置，
+    # 最终命令带齐 `--decision` 与 `--review-notes`（漏任一个都会被定稿判据阻断）。
+    mixed_block = H.plan_block(
+        ["src/calc.py"],
+        [{"id": "a1", "statement": "实现与人工核对说明一致，并有红绿证据",
+          "verification_ids": ["v1", "v2"], "requires_tdd_evidence": True}],
+        [{"id": "v1",
+          "invocation": {"kind": "argv",
+                         "argv": ["python3", "-m", "unittest", "discover", "-s", "tests", "-t", "."]},
+          "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"},
+         {"id": "v2",
+          "invocation": {"kind": "manual", "criterion": "人对照 README 核对实现说明"},
+          "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}])
+    mixed_created = project.wf("task-new", "--kind", "ordinary", "--title", "人工验收与必需 TDD 证据并存")
+    mixed_id = mixed_created.fact("task_id")
+    H.write_prd(project, mixed_created, H.prd(
+        "人工验收与必需 TDD 证据并存",
+        "修复 `src/calc.py` 的求和实现；人工验收项由人确认，并要求红绿证据。",
+        "- `src/calc.py`",
+        "只改一行实现；人工验收项由人给出答复，红绿证据覆盖 v1。",
+        "不改测试断言、不改 README。",
+        mixed_block))
+    H.approve(project, mixed_id)
+    project.wf("task-start", "--task", mixed_id)
+    mixed_prepared = project.wf("task-check", "--task", mixed_id, "--prepare")
+    mixed_text = mixed_prepared.next or ""
+    H.check("可直接定稿" not in mixed_text,
+            f"W02 人工+TDD：不得说可直接定稿：{mixed_text!r}")
+    H.check("--decision-draft" in mixed_text and "--review-notes-draft" in mixed_text,
+            f"W02 人工+TDD：next 必须同时列出决定草稿与 notes 草稿入口：{mixed_text!r}")
+    H.check(f"--task {mixed_id}" in mixed_text,
+            f"W02 人工+TDD：next 必须带 --task <id>：{mixed_text!r}")
+    H.check("--finalize --decision <文件> --review-notes <文件>" in mixed_text,
+            f"W02 人工+TDD：定稿命令必须带齐决定与 notes 两个输入：{mixed_text!r}")
+    H.expect_equal(mixed_prepared.fact("manual_deferred"), ["v2"],
+                   f"W02 人工+TDD：待办人工项必须按定稿判据列出：{mixed_prepared.facts}")
+    return ("W02：人工验收项待办时 next 指向决定草稿/决定入口，不误导为可直接定稿；"
+            "与必需 TDD 证据并存时同时列出两个前置")
+
+
+def q05_terminate_uses_post_commit_child_facts(env):
+    """A2：首次 terminate 必须用提交后的子记录事实判完成。
+
+    终止在提交父记录前收集 `children`；父记录提交期间真实 post-commit hook 可以改写
+    已归档子任务的记录（V08 同类）。提交前快照说"子记录已闭合"，提交后其实出现缺口——
+    拿旧快照判完成就会把有缺口的实例报成 WF_OK。
+    """
+    project = _bootstrap_ready_project(env, "q05")
+    run_id = _create_instance(project)
+    project.wf("run", "advance", "--run", run_id)
+    task_id = _cursor_task_id(project, run_id)
+    plan = _terminate_plan(project, run_id, [task_id])
+    commit = _run_commit_decision(project, run_id, "终止记录组")
+    hook = project.path(".git", "hooks", "post-commit")
+    with open(hook, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\n"
+                     "if git log -1 --format=%s | grep -q '^wf: run terminate'; then\n"
+                     f"  dir=$(ls -d .wf/tasks/archive/*/*{task_id}* | head -1)\n"
+                     "  printf '\\n<!-- q05 post-commit child record edit -->\\n' >> \"$dir/prd.md\"\n"
+                     "fi\n")
+    os.chmod(hook, 0o755)
+    try:
+        first = project.wf("run", "terminate", "--run", run_id, "--plan", plan,
+                           "--decision", commit, expect=None)
+    finally:
+        os.remove(hook)
+    H.expect_equal(first.code, "WF_PERSISTENCE_FAILED",
+                   f"Q05：父记录提交后子记录出现缺口时不得报 WF_OK：{first.text()[:800]}")
+    H.expect_equal(first.fact("persisted"), False, "Q05：必须如实报告未完整持久化")
+    H.expect_equal(first.fact("stage"), "terminate.child_record", "Q05：阶段事实")
+    children = first.fact("children") or []
+    H.check(any(isinstance(item, dict) and item.get("task") == task_id for item in children),
+            f"Q05：回执必须点出提交后仍未闭合的子记录：{children}")
+    H.check(f"--run {run_id}" in (first.next or ""),
+            f"Q05：回执必须带对象参数：{first.next!r}")
+    H.check(first.fact("parent_record_persisted") is True,
+            f"Q05：父记录确实已入库，回执必须如实区分：{first.facts}")
+    # 恢复被改写的子记录内容后重入：父记录已入库、子记录补齐，才可报完成。
+    record_rel = _archived_record_rel(project, task_id)
+    head_prd = project.git("show", f"HEAD:{record_rel}/prd.md").stdout
+    with open(project.path(record_rel, "prd.md"), "w", encoding="utf-8") as handle:
+        handle.write(head_prd)
+    resumed = project.wf("run", "terminate", "--run", run_id, "--plan", plan,
+                         "--decision", commit)
+    H.expect_equal(resumed.fact("persisted"), True, "Q05：补齐子记录后重入必须完成")
+    return "Q05：首次 terminate 按提交后的子记录事实判完成，提交后出现的子记录缺口不报成功"
+
+
+def q06_record_resume_keeps_hook_disposition(env):
+    """A1：归档**记录段**续做必须带上未补跑 post-commit 的处置事实。
+
+    业务提交照常落地，记录提交也落地，但真实索引被别的 Git 操作占用（同步失败）；
+    随后别的提交把 HEAD 前移：记录段续做只修索引、不补跑该 hook（它看到的不会是那个
+    提交），回执必须如实报告并给人工出口。
+    """
+    project = _bootstrap_ready_project(env, "q06")
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "Q06 记录段续做")
+    task_id = created.fact("task_id")
+    H.write_prd(project, created, BUGFIX_PRD)
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_OK + "\n# q06 delivered\n")
+    checked = project.wf("task-check", "--task", task_id, "--self-review", "单行修正")
+    H.expect_equal(checked.position.get("phase"), "finish", "Q06：Check 后进入 finish")
+    rel = f".wf/.runtime/drafts/{task_id}/finish.json"
+    draft = project.wf("archive", "--task", task_id, "--draft", "--out", rel)
+    decision = project.fill_draft(draft.fact("written") or rel, "确认收工")
+    # 真实 post-commit：记录它实际观察到的 HEAD。
+    post_runs = project.path(".git", "post-commit-runs")
+    post_commit = project.path(".git", "hooks", "post-commit")
+    with open(post_commit, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\necho \"$(git rev-parse HEAD)\" >> \"" + post_runs + "\"\n")
+    os.chmod(post_commit, 0o755)
+    # 记录段提交前让别的 Git 操作占住真实索引：提交本身（临时索引 + CAS）照样落地，
+    # 真实索引同步失败——待办必须记下该记录提交的真实 post-commit。
+    index_lock = project.path(".git", "index.lock")
+    hook = project.path(".git", "hooks", "pre-commit")
+    with open(hook, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\n"
+                     "git diff --cached --name-only | grep -q '^\\.wf/tasks/archive/' || exit 0\n"
+                     f"printf 'held by another git process\\n' > \"{index_lock}\"\n"
+                     "exit 0\n")
+    os.chmod(hook, 0o755)
+    try:
+        first = project.wf("archive", "--task", task_id, "--from-draft", decision,
+                           "--quote", "确认收工", "--source", "human:tester", expect=None)
+    finally:
+        _remove_hook(project, hook)
+        if os.path.exists(index_lock):
+            os.remove(index_lock)
+    H.check(first.code != "WF_OK",
+            f"Q06：真实索引同步失败不得报成功：{first.text()[:800]}")
+    marker = _read_json(project, ".wf/.runtime/index-sync-pending.json")
+    pending = marker.get("pending") if isinstance(marker, dict) else None
+    item = next((entry for entry in (pending or [])
+                 if isinstance(entry, dict) and entry.get("task") == task_id), None)
+    H.check(item, f"Q06：记录段必须留下索引同步待办：{marker}")
+    record_commit = item.get("head")
+    H.check((item.get("post_commit") or {}).get("commit") == record_commit,
+            f"Q06：待办必须记下该记录提交的 post-commit：{item}")
+    observed = (open(post_runs, encoding="utf-8").read().splitlines()
+                if os.path.exists(post_runs) else [])
+    H.check(record_commit not in observed,
+            f"Q06：准备：记录提交的 hook 不应已执行：{observed}")
+    # 别的提交把 HEAD 前移（并行对象/用户自己的提交）。
+    with open(project.path("README.md"), "a", encoding="utf-8") as handle:
+        handle.write("\n<!-- q06 unrelated commit -->\n")
+    project.git("add", "--", "README.md")
+    project.git("commit", "-qm", "q06 unrelated commit")
+    later_head = project.git("rev-parse", "HEAD").stdout.strip()
+    H.check(later_head != record_commit, "Q06：准备：HEAD 必须已前移到别的提交")
+    # 记录段续做：只修索引、不补跑（HEAD 已不是该提交），回执必须带上这条事实与出口。
+    resumed = project.wf("archive", "--task", task_id, expect=None)
+    H.check(resumed.code == "WF_OK",
+            f"Q06：记录段续做应修复索引并完成：{resumed.text()[:800]}")
+    hooks = [entry for entry in (resumed.facts.get("post_commit_hooks") or [])
+             if isinstance(entry, dict)]
+    H.check(any(entry.get("skipped") is True and entry.get("commit") == record_commit
+                for entry in hooks),
+            f"Q06：记录段续做回执必须带未补跑 post-commit 的事实：{hooks}")
+    H.check("未补跑" in (resumed.next or ""),
+            f"Q06：记录段续做回执必须在 next 里给出人工出口：{resumed.next!r}")
+    observed_after = (open(post_runs, encoding="utf-8").read().splitlines()
+                      if os.path.exists(post_runs) else [])
+    H.check(record_commit not in observed_after,
+            f"Q06：HEAD 已前移时不得补跑该记录提交的 hook：{observed_after}")
+    H.check(not os.path.exists(project.path(".wf/.runtime/index-sync-pending.json")),
+            "Q06：记录段续做后索引待办必须清空")
+    return "Q06：记录段续做只修索引、不补跑已过期的 post-commit，并在回执与 next 里如实交代"
+
+
+def q07_paused_bootstrap_direct_check_resume_first(env):
+    """A3/A4：暂停中的接入任务直接从 Check 入口进，必须与 status/ready 共用恢复前置。
+
+    接入任务开工后暂停、尚未首次 `baseline-apply`：两个 Check 入口先命中基线前置，出口
+    必须带 `task-resume --task <id>`（暂停是人的决定、框架不自动解除）且排在应用之前；
+    单项验证的出口还必须回到 `--run-verification <id>`，不能把用户换成整轮 Check。
+    """
+    project = H.create_project(env.root, "q07", files=_bootstrap_files(), deploy=env.deploy)
+    created = project.wf("task-new", "--kind", "bootstrap", "--title", "建立项目基线")
+    task_id = created.fact("task_id")
+    H.write_prd(project, created, BOOTSTRAP_PRD)
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    project.wf("task-pause", "--task", task_id, "--reason", "跨会话暂停接入")
+    full = project.wf("task-check", "--task", task_id, expect="WF_ACTION_INCOMPLETE",
+                      allow=("WF_ACTION_INCOMPLETE",))
+    full_text = "\n".join([full.next or ""] + [str(item) for item in (full.fact("exits") or [])])
+    H.check(f"task-resume --task {task_id}" in full_text,
+            f"Q07 整轮 Check：暂停中的接入任务必须先给恢复前置：{full_text}")
+    H.check(f"baseline-apply --task {task_id} --files" in full_text,
+            f"Q07 整轮 Check：基线应用命令必须带 --files：{full_text}")
+    H.check(full_text.index(f"task-resume --task {task_id}")
+            < full_text.index(f"baseline-apply --task {task_id}"),
+            f"Q07 整轮 Check：恢复前置必须排在应用之前：{full_text}")
+    prepared_first = project.wf("task-check", "--task", task_id, "--prepare",
+                                expect="WF_ACTION_INCOMPLETE",
+                                allow=("WF_ACTION_INCOMPLETE",))
+    prep_text = "\n".join([prepared_first.next or ""]
+                           + [str(item) for item in (prepared_first.fact("exits") or [])])
+    H.check(f"task-check --task {task_id} --prepare" in prep_text,
+            f"Q07 准备段：出口必须保留 `--prepare`（不能变成裸 Check 越过准备段）：{prep_text}")
+    H.check(f"`task-check --task {task_id}`" not in prep_text,
+            f"Q07 准备段：不得把 --prepare 换成无阶段参数的整轮 Check：{prep_text}")
+    H.check(f"task-resume --task {task_id}" in prep_text,
+            f"Q07 准备段：同样必须先给恢复前置：{prep_text}")
+    single = project.wf("task-check", "--task", task_id, "--run-verification", "v1",
+                        expect="WF_ACTION_INCOMPLETE", allow=("WF_ACTION_INCOMPLETE",))
+    single_text = "\n".join([single.next or ""]
+                             + [str(item) for item in (single.fact("exits") or [])])
+    H.check(f"task-resume --task {task_id}" in single_text,
+            f"Q07 单项验证：同样必须先给恢复前置：{single_text}")
+    H.check(f"task-check --task {task_id} --run-verification v1" in single_text,
+            f"Q07 单项验证：出口必须回到用户原本的 --run-verification 入口：{single_text}")
+    H.check(f"`task-check --task {task_id}`" not in single_text,
+            f"Q07 单项验证：不得把单项验证换成整轮 Check：{single_text}")
+    # 恢复后按原入口继续：基线批准后单项验证真的能跑。
+    project.wf("task-resume", "--task", task_id)
+    _materialize_bootstrap(project)
+    H.baseline_apply(project, task_id, BASELINE_FILES)
+    ran = project.wf("task-check", "--task", task_id, "--run-verification", "v1")
+    H.check(bool(ran.fact("run") or ran.fact("verification_id") or ran.code == "WF_OK"),
+            f"Q07：基线生效后单项验证应可执行：{ran.text()[:600]}")
+    return "Q07：暂停接入任务从直接 Check 入口进也先回显恢复前置，单项验证回到原入口"
+
+
+def q08_run_reentry_does_not_bypass_index_hook_pending(env):
+    """A1：结案重入不得绕过仍存在的索引/hook 待办。
+
+    结案提交已落地、真实索引同步失败（该提交的真实 post-commit 尚未执行）；用户自行把
+    记录路径暂存成与 HEAD 一致后再重入结案：完成判定必须看见待办，走原续做路径修索引并
+    交代 hook，不能直接回 WF_OK 把待办留在那里。
+    """
+    project = _bootstrap_ready_project(env, "q08")
+    run_id = _create_instance(project)
+    _task_id, decision, _records = _complete_single_step_run(project, run_id)
+    post_runs = project.path(".git", "post-commit-runs")
+    post_commit = project.path(".git", "hooks", "post-commit")
+    with open(post_commit, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\necho \"$(git rev-parse HEAD)\" >> \"" + post_runs + "\"\n")
+    os.chmod(post_commit, 0o755)
+    index_lock = project.path(".git", "index.lock")
+    hook = project.path(".git", "hooks", "pre-commit")
+    with open(hook, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\n"
+                     "git diff --cached --name-only | grep -q '^\\.wf/workflow-runs/' || exit 0\n"
+                     f"printf 'held by another git process\\n' > \"{index_lock}\"\n"
+                     "exit 0\n")
+    os.chmod(hook, 0o755)
+    try:
+        first = project.wf("run", "finish", "--run", run_id, "--decision", decision,
+                           expect=None)
+    finally:
+        _remove_hook(project, hook)
+        if os.path.exists(index_lock):
+            os.remove(index_lock)
+    H.check(first.code != "WF_OK",
+            f"Q08：真实索引同步失败不得报成功：{first.text()[:800]}")
+    marker = _read_json(project, ".wf/.runtime/index-sync-pending.json")
+    pending = [item for item in (marker.get("pending") or [])
+               if isinstance(item, dict) and item.get("task") == run_id]
+    H.check(pending, f"Q08：实例必须留下索引同步待办：{marker}")
+    closing_commit = pending[0].get("head")
+    H.check((pending[0].get("post_commit") or {}).get("commit") == closing_commit,
+            f"Q08：待办必须记下该结案提交的 post-commit：{pending[0]}")
+    observed = (open(post_runs, encoding="utf-8").read().splitlines()
+                if os.path.exists(post_runs) else [])
+    H.check(closing_commit not in observed,
+            f"Q08：准备：该结案提交的真实 post-commit 不应已执行：{observed}")
+    # 用户自行把记录路径暂存成与 HEAD 一致（待办仍在），再重入结案。
+    record_paths = [str(item) for item in (pending[0].get("paths") or []) if str(item)]
+    H.check(record_paths, f"Q08：待办必须列出未同步的记录路径：{pending[0]}")
+    project.git("add", "-A", "--", *record_paths)
+    H.check(not _porcelain(project, *record_paths),
+            f"Q08：准备：记录路径的暂存必须已与 HEAD 一致：{_porcelain(project, *record_paths)}")
+    resumed = project.wf("run", "finish", "--run", run_id, expect=None)
+    H.check(resumed.code == "WF_OK",
+            f"Q08：重入必须修复待办并收口：{resumed.text()[:800]}")
+    H.check(not os.path.exists(project.path(".wf/.runtime/index-sync-pending.json")),
+            "Q08：重入必须把待办真正修掉（不得绕过完成判定）")
+    observed_after = (open(post_runs, encoding="utf-8").read().splitlines()
+                      if os.path.exists(post_runs) else [])
+    H.check(closing_commit in observed_after,
+            f"Q08：该结案提交的真实 post-commit 必须被执行：{observed_after}")
+    return "Q08：结案重入看见索引/hook 待办并走原续做路径收口，不直接报完成"
+
+
+def q09_terminate_keeps_child_hook_disposition(env):
+    """A1：首次 terminate 必须保留本轮子记录恢复里的 hook 处置。
+
+    子任务放弃记录提交已落地、真实索引同步失败（hook 未执行），另一提交把 HEAD 前移；
+    随后终止父实例：子记录续做只修索引、不补跑该 hook，回执必须把这条处置留在
+    `post_commit_hooks`/`children_recovery` 与 `next` 里——不能因为"子记录随后已闭合"
+    就从回执消失。
+    """
+    project = _bootstrap_ready_project(env, "q09")
+    run_id = _create_instance(project)
+    project.wf("run", "advance", "--run", run_id)
+    task_id = _cursor_task_id(project, run_id)
+    plan = _terminate_plan(project, run_id, [task_id])
+    commit = _run_commit_decision(project, run_id, "终止记录组")
+    post_runs = project.path(".git", "post-commit-runs")
+    post_commit = project.path(".git", "hooks", "post-commit")
+    with open(post_commit, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\necho \"$(git rev-parse HEAD)\" >> \"" + post_runs + "\"\n")
+    os.chmod(post_commit, 0o755)
+    index_lock = project.path(".git", "index.lock")
+    hook = project.path(".git", "hooks", "pre-commit")
+    with open(hook, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\n"
+                     "git diff --cached --name-only | grep -q '^\\.wf/tasks/archive/' || exit 0\n"
+                     f"printf 'held by another git process\\n' > \"{index_lock}\"\n"
+                     "exit 0\n")
+    os.chmod(hook, 0o755)
+    try:
+        first = project.wf("run", "terminate", "--run", run_id, "--plan", plan, expect=None)
+    finally:
+        _remove_hook(project, hook)
+        if os.path.exists(index_lock):
+            os.remove(index_lock)
+    H.check(first.code != "WF_OK",
+            f"Q09：子记录索引同步失败时首次终止不得报成功：{first.text()[:800]}")
+    marker = _read_json(project, ".wf/.runtime/index-sync-pending.json")
+    pending = [item for item in (marker.get("pending") or [])
+               if isinstance(item, dict) and item.get("task") == task_id]
+    H.check(pending, f"Q09：子任务的记录提交必须留下索引同步待办：{marker}")
+    child_commit = pending[0].get("head")
+    H.check((pending[0].get("post_commit") or {}).get("commit") == child_commit,
+            f"Q09：待办必须记下该子记录提交的 post-commit：{pending[0]}")
+    observed = (open(post_runs, encoding="utf-8").read().splitlines()
+                if os.path.exists(post_runs) else [])
+    H.check(child_commit not in observed,
+            f"Q09：准备：子记录提交的 hook 不应已执行：{observed}")
+    # 另一提交把 HEAD 前移。
+    with open(project.path("README.md"), "a", encoding="utf-8") as handle:
+        handle.write("\n<!-- q09 unrelated commit -->\n")
+    project.git("add", "--", "README.md")
+    project.git("commit", "-qm", "q09 unrelated commit")
+    H.check(project.git("rev-parse", "HEAD").stdout.strip() != child_commit,
+            "Q09：准备：HEAD 必须已前移到别的提交")
+    second = project.wf("run", "terminate", "--run", run_id, "--plan", plan,
+                        "--decision", commit, expect=None)
+    H.check(second.code == "WF_OK",
+            f"Q09：子记录补齐后终止应完成：{second.text()[:800]}")
+    hooks = [entry for entry in (second.facts.get("post_commit_hooks") or [])
+             if isinstance(entry, dict)]
+    H.check(any(entry.get("skipped") is True and entry.get("commit") == child_commit
+                for entry in hooks),
+            f"Q09：终止回执必须保留子记录恢复里未补跑的 hook：{hooks}")
+    H.check("未补跑" in (second.next or ""),
+            f"Q09：终止回执的 next 必须给出人工出口：{second.next!r}")
+    H.check(second.facts.get("children_recovery"),
+            f"Q09：终止回执必须保留本轮实际执行的子记录恢复：{second.facts.get('children_recovery')}")
+    observed_after = (open(post_runs, encoding="utf-8").read().splitlines()
+                      if os.path.exists(post_runs) else [])
+    H.check(child_commit not in observed_after,
+            f"Q09：HEAD 已前移时不得补跑该子记录提交的 hook：{observed_after}")
+    return "Q09：首次 terminate 在子记录恢复里跳过的 hook 处置随回执与 next 一起保留"
+
+
+def w03_rework_pause_next_matches_facts(env):
+    """A5：task-rework 的暂停提示必须与最终 facts.paused 一致（四种路径）。"""
+    project = _bootstrap_ready_project(env, "w03")
+
+    def _task(title):
+        created = project.wf("task-new", "--kind", "ordinary", "--title", title)
+        task_id = created.fact("task_id")
+        H.write_prd(project, created, BUGFIX_PRD)
+        H.approve(project, task_id)
+        project.wf("task-start", "--task", task_id)
+        return task_id
+
+    def _rework_decision(task_id, name):
+        rel = f".wf/.runtime/drafts/{task_id}/{name}.json"
+        draft = project.wf("task-rework", "--task", task_id, "--draft", "--out", rel,
+                           "--pause")
+        return project.fill_draft(draft.fact("written") or rel, "返工")
+
+    # 1) 首次带 --pause
+    task_id = _task("首次暂停返工")
+    decision = _rework_decision(task_id, "first")
+    first = project.wf("task-rework", "--task", task_id, "--decision", decision, "--pause")
+    H.check(first.fact("paused") is True, f"W03 首次：facts.paused 必须为 true：{first.facts}")
+    H.check("已按 --pause 暂停" in (first.next or ""),
+            f"W03 首次：提示应说明本次已暂停：{first.next!r}")
+    # 2) 重复带 --pause：复用原返工任务，提示不得说未暂停
+    again = project.wf("task-rework", "--task", task_id, "--decision", decision, "--pause")
+    H.check(again.fact("paused") is True, f"W03 重复：facts.paused 必须为 true：{again.facts}")
+    H.check(again.fact("resumed") is True, f"W03 重复：应复用原返工任务：{again.facts}")
+    H.check("未暂停" not in (again.next or ""),
+            f"W03 重复：已暂停不得说成未暂停：{again.next!r}")
+    H.check("已暂停" in (again.next or ""),
+            f"W03 重复：提示必须说明原任务已暂停：{again.next!r}")
+
+    # 3) 原任务已经暂停（不带 --pause 的重入）
+    task_id2 = _task("原任务已暂停")
+    project.wf("task-pause", "--task", task_id2, "--reason", "人先暂停")
+    decision2 = _rework_decision(task_id2, "paused")
+    paused = project.wf("task-rework", "--task", task_id2, "--decision", decision2)
+    H.check(paused.fact("paused") is True, f"W03 已暂停：facts.paused 必须为 true：{paused.facts}")
+    H.check("未暂停" not in (paused.next or ""),
+            f"W03 已暂停：不得把已暂停说成未暂停：{paused.next!r}")
+    H.check("已暂停" in (paused.next or ""),
+            f"W03 已暂停：提示必须说明原任务已暂停：{paused.next!r}")
+
+    # 4) 不带 --pause 的正常路径：未暂停
+    task_id3 = _task("正常返工不暂停")
+    decision3 = _rework_decision(task_id3, "normal")
+    normal = project.wf("task-rework", "--task", task_id3, "--decision", decision3)
+    H.check(normal.fact("paused") is False, f"W03 正常：facts.paused 必须为 false：{normal.facts}")
+    H.check("未暂停" in (normal.next or ""),
+            f"W03 正常：提示应说明原任务未暂停：{normal.next!r}")
+    return "W03：task-rework 四种暂停路径的提示都与 facts.paused 一致"
+
+
+def q04_run_terminate_parent_record_gap(env):
+    """A2/A4：首次 run terminate 的父记录组被阻断时不得报 WF_OK；误用 finish 的续做出口带对象参数。"""
+    project = _bootstrap_ready_project(env, "q04")
+    _write_source(project, DEFINITION)
+    run_id = _create_instance_only(project)
+    project.wf("run", "advance", "--run", run_id)
+    task_id = _cursor_task_id(project, run_id)
+    _instance_task_prd(project, task_id, "Q04 step", "补注释")
+    H.approve(project, task_id, draft_name="approve.json")
+    project.wf("task-start", "--task", task_id)
+    plan = _terminate_plan(project, run_id, [task_id])
+    # 定义快照三份身份不同（HEAD 无 / Index=v2 / WorkingTree=v1）：父记录组在提交前被阻断
+    snapshot_rel = f".wf/workflow-runs/{run_id}/definition.md"
+    snapshot_path = project.path(snapshot_rel)
+    original_snapshot = open(snapshot_path, "rb").read()
+    with open(snapshot_path, "w", encoding="utf-8") as handle:
+        handle.write(original_snapshot.decode("utf-8") + "\n<!-- index-only -->\n")
+    project.git("add", "--", snapshot_rel)
+    with open(snapshot_path, "wb") as handle:
+        handle.write(original_snapshot)
+    failed = project.wf("run", "terminate", "--run", run_id, "--plan", plan, expect=None)
+    H.check(failed.code != "WF_OK",
+            f"Q04：父记录组阻断时 terminate 不得报 WF_OK：{failed.text()[:800]}")
+    H.check(failed.tier != "pass" and failed.returncode != 0,
+            f"Q04：失败回执不得是 pass 档/退出码 0：tier={failed.tier} rc={failed.returncode}")
+    H.expect_equal(failed.fact("persisted"), False,
+                   f"Q04：失败回执必须保留 persisted=false：{failed.facts}")
+    conflicts = [item.get("path") for item in (failed.fact("index_conflicts") or [])
+                 if isinstance(item, dict)]
+    H.check(snapshot_rel in conflicts,
+            f"Q04：必须报告记录组索引冲突：{failed.facts.get('index_conflicts')}")
+    H.check("--run " + run_id in (failed.next or ""),
+            f"Q04：续做出口必须带对象参数：{failed.next!r}")
+    # 误用 run finish 续做异常终止中的实例：出口必须是可照抄的 run terminate --run <id>
+    wrong = project.wf("run", "finish", "--run", run_id, expect=None)
+    H.expect_equal(wrong.code, "WF_ACTION_INCOMPLETE",
+                   f"Q04：终止中的实例误用 finish 必须拒绝：{wrong.text()[:800]}")
+    H.check(f"run terminate --run {run_id}" in (wrong.next or ""),
+            f"Q04：续做出口必须带对象参数：{wrong.next!r}")
+    # 清理用户独立暂存后重入同一终止计划 → 完成且持久化
+    project.git("reset", "-q", "HEAD", "--", snapshot_rel)
+    done = project.wf("run", "terminate", "--run", run_id, "--plan", plan, expect=None)
+    H.expect_equal(done.code, "WF_OK", f"Q04：清理暂存冲突后应可完成：{done.text()[:800]}")
+    H.expect_equal(done.fact("persisted"), True, "Q04：完成后必须完整持久化")
+    return "Q04：首次 terminate 父记录组阻断不报成功，续做出口带对象参数，清理冲突后完成"
+
+
 REGISTRY = [
     H.Scenario("R5A", "R5：归档决定绑定已展示内容", archive_binds_shown_content),
     H.Scenario("R5J", "R5：收工和放弃的提交授权绑定内容", stop_and_abandon_bind_shown_content),
@@ -17350,25 +17518,25 @@ REGISTRY = [
                w10_terminate_retry_keeps_parent_range),
     H.Scenario("W11", "W11：终止计划只接受一条处置决定（多余 commit 条目拒绝）",
                w11_terminate_rejects_extra_plan_entries),
-    H.Scenario("N03", "N03：stop/task-abandon 业务提交越权未处置前拒绝完成",
+    H.Scenario("N03", "N03：stop/task-abandon 越权候选被拒且 HEAD 不前移，恢复原字节后同一决定完成",
                n03_stop_and_abandon_commit_scope),
-    H.Scenario("N04", "N04：run finish 结案提交越权在原目录与干净克隆都保持违规",
+    H.Scenario("N04", "N04：run finish 越权候选被拒且 HEAD 不前移，恢复原字节后完成",
                n04_run_finish_commit_scope),
     H.Scenario("R01", "R01：归档内容被改写后重入被拒，接受新内容需重检与新草稿",
                r01_archive_changed_content_accept_or_restore),
-    H.Scenario("R02", "R02：归档夹带未授权路径时重入被拒，显式归属后可完成",
+    H.Scenario("R02", "R02：归档夹带未授权路径在候选树核验被拒，恢复原字节后完成",
                r02_archive_extra_accept_by_human_attribution),
-    H.Scenario("L01", "L01：归档记录段越权/改写保持违规，干净克隆与恢复一致",
+    H.Scenario("L01", "L01：归档记录段候选被拒且 HEAD 不前移，恢复固定内容后续做收口",
                l01_archive_record_commit_scope),
-    H.Scenario("X01", "X01：run terminate 结案提交越权在干净克隆保持违规",
+    H.Scenario("X01", "X01：run terminate 越权候选被拒且 HEAD 不前移，恢复后同一计划完成",
                x01_run_terminate_commit_scope),
-    H.Scenario("X02", "X02：task-abandon 记录段越权在干净克隆保持违规",
+    H.Scenario("X02", "X02：task-abandon 记录段候选被拒且 HEAD 不前移，恢复后完成",
                x02_abandon_record_commit_scope),
     H.Scenario("J01", "J01：记录组提交失败后定义源漂移不被旧授权提交",
                j01_drifted_definition_after_failed_finish),
-    H.Scenario("X03", "X03：任务主记录改写与提交标题变化不消除违规",
+    H.Scenario("X03", "X03：记录段 task.json 改写/夹带在候选树核验被拒，恢复后收口",
                x03_task_record_identity_and_message),
-    H.Scenario("X04", "X04：实例主记录改写与令牌缺失在 finish/terminate 保持违规",
+    H.Scenario("X04", "X04：实例记录改写/夹带在候选树核验被拒，恢复后收口",
                x04_run_record_identity_and_message),
     H.Scenario("X05", "X05：归档固定成员缺失后报不可核实并拒绝完成",
                x05_archive_fixed_member_missing),
@@ -17382,7 +17550,7 @@ REGISTRY = [
                x09_stop_abandon_accept_formatting),
     H.Scenario("X10", "X10：并发 index.lock 失败后只修复框架记录路径",
                x10_concurrent_index_lock_recovery),
-    H.Scenario("X11", "X11：索引锁与越权同时发生时越权事实不被掩盖",
+    H.Scenario("X11", "X11：越权与索引锁同时存在时在核验段被拒，不产生索引待办且用户暂存保留",
                x11_combined_violation_and_index_lock),
     H.Scenario("X12", "X12：实例结案索引同步失败后重入修复且不重复提交",
                x12_run_closing_index_lock_recovery),
@@ -17406,27 +17574,27 @@ REGISTRY = [
                y03_archive_count_daily_git_calls),
     H.Scenario("Y04", "Y04：autosquash 重写记录提交只报来源证据不足，不误判越权",
                y04_autosquash_provenance_boundary),
-    H.Scenario("Y05", "Y05：记录段违规持久事实跨重入/克隆可见，回退后可收口",
+    H.Scenario("Y05", "Y05：记录段候选被拒无坏提交/事实提交，未闭合记录组可发现，恢复后收口",
                y05_record_violation_durable),
-    H.Scenario("Y06", "Y06：事实提交被提交消息规则拒绝时不绕过，如实报告证据边界",
+    H.Scenario("Y06", "Y06：不绕过项目提交规则、不产生事实提交，记录段候选被拒后可恢复",
                y06_record_violation_fact_hook_rejected),
-    H.Scenario("Y07", "Y07：历史整合后未恢复的记录段违规仍可核对",
+    H.Scenario("Y07", "Y07：历史里的记录提交差异只报来源证据不足，跨整合保持同一结论",
                y07_record_violation_survives_history_rewrite),
     H.Scenario("Y08", "Y08：历史整合后主记录改写仍按固定摘要阻断",
                y08_squash_main_record_tamper_blocked),
-    H.Scenario("Y09", "Y09：已处置的记录段违规在 squash 后不复活",
+    H.Scenario("Y09", "Y09：记录段候选被拒后完成归档，squash 历史不复活违规",
                y09_disposed_record_violation_survives_squash),
     H.Scenario("Y10", "Y10：归档主记录缺内容摘要时不得判已持久化",
                y10_archived_record_missing_digest_blocked),
-    H.Scenario("Y11", "Y11：放弃路径的已处置违规在 squash 后不复活",
+    H.Scenario("Y11", "Y11：放弃记录段候选被拒后完成，squash 历史不复活违规",
                y11_abandon_disposed_violation_survives_squash),
-    H.Scenario("Y12", "Y12：清除提交自身夹带路径时不得报告清除成功",
+    H.Scenario("Y12", "Y12：记录段候选夹带路径被拒且不产生事实提交，恢复后收口",
                y12_clearance_commit_extra_is_not_success),
-    H.Scenario("Y13", "Y13：清除提交后索引同步失败不得报告完成，解锁后重入修复",
+    H.Scenario("Y13", "Y13：记录段候选被拒后重入只补记录组，用户独立暂存与业务提交边界不变",
                y13_clearance_index_sync_pending),
-    H.Scenario("Y14", "Y14：清除提交被项目规则拒绝时不得报告完成，修正规则后可关闭",
+    H.Scenario("Y14", "Y14：项目提交消息规则拒绝记录提交时不绕过，修正规则后重入收口",
                y14_clearance_commit_rejected_not_complete),
-    H.Scenario("Y15", "Y15：父实例等待子任务违规关闭提交，不冻结旧子记录快照",
+    H.Scenario("Y15", "Y15：子任务记录组被拒时父实例不推进/不宣称完整，补齐后 run finish 收口",
                y15_parent_waits_child_clearance),
     H.Scenario("A4R", "A4：已采信自审结论在交接可见面展示，无效 notes 不冒充有效结论",
                a4_internal_review_visibility),
@@ -17442,4 +17610,22 @@ REGISTRY = [
                z01_verification_env_pythonpath),
     H.Scenario("Z02", "A2：创建草稿按回显 next 经授权草稿正式创建",
                z02_creation_draft_next_navigation),
+    H.Scenario("Q01", "A3：基线/配置漂移时普通任务被拒，status/ready 指向可执行恢复路线",
+               w01_effective_config_drift_navigation),
+    H.Scenario("Q02", "A4：人工验收项待办时 prepare next 指向决定入口，不说可直接定稿",
+               w02_manual_prepare_next),
+    H.Scenario("Q03", "A5：task-rework 暂停提示与 facts.paused 一致（四种路径）",
+               w03_rework_pause_next_matches_facts),
+    H.Scenario("Q04", "A2/A4：首次 terminate 父记录组阻断不报成功，续做出口带对象参数",
+               q04_run_terminate_parent_record_gap),
+    H.Scenario("Q05", "A2：首次 terminate 按提交后的子记录事实判完成",
+               q05_terminate_uses_post_commit_child_facts),
+    H.Scenario("Q06", "A1：归档记录段续做保留未补跑 post-commit 的处置事实",
+               q06_record_resume_keeps_hook_disposition),
+    H.Scenario("Q07", "A3/A4：暂停接入任务的直接 Check 入口先回显恢复前置",
+               q07_paused_bootstrap_direct_check_resume_first),
+    H.Scenario("Q08", "A1：结案重入不绕过仍存在的索引/hook 待办",
+               q08_run_reentry_does_not_bypass_index_hook_pending),
+    H.Scenario("Q09", "A1：首次 terminate 保留子记录恢复里的 hook 处置",
+               q09_terminate_keeps_child_hook_disposition),
 ]

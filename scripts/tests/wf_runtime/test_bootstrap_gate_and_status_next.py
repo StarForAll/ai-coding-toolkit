@@ -496,7 +496,11 @@ class RetiredHandoverTest(unittest.TestCase):
             forms = [[], ["--short"], ["--task", task_id], ["--task", task_id, "--short"]]
             expected = [status(flags) for flags in forms]
             self.assertTrue(all(result["code"] == "WF_OK" for result in expected), expected)
-            self.assertIn("task-approve", expected[-1]["next"])
+            # 普通任务在基线/配置未生效时被拦：next 指向可执行的恢复路线，不把该普通任务导向
+            # 会拒绝的 task-approve/task-check（恢复路线里给接入任务的批准步骤保留）。
+            self.assertIn("baseline-apply", expected[-1]["next"])
+            self.assertNotIn(f"task-approve --task {task_id}", expected[-1]["next"])
+            self.assertNotIn(f"task-check --task {task_id}", expected[-1]["next"])
             writer = root / ".wf/writer.json"
             original = b'{"state":"recovering","handover":{"receiver_session_key":"old-receiver"}}\n'
             writer.write_bytes(original)

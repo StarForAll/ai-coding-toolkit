@@ -345,16 +345,20 @@ class PublicArchiveRecoveryTest(unittest.TestCase):
             Path(ref_hook).unlink()
             sentinel.unlink(missing_ok=True)
         self.assertEqual(result.fact("stage"), "abandon.record")
-        self.assertTrue(result.fact("head_moved"))
+        # 候选树核验失败：真实 HEAD 不前移，坏记录提交从未进入分支，也没有违规事实提交。
+        self.assertTrue(result.fact("head_untouched"))
+        self.assertFalse(result.fact("head_moved"))
         self.assertFalse(result.fact("rolled_back"))
         self.assertIn("README.md", result.fact("extra") or [])
+        self.assertEqual(p.git("rev-parse", "HEAD").stdout.strip(), head_before)
+        self.assertEqual(len(p.git("rev-list", f"{head_before}..HEAD").stdout.splitlines()), 0)
         record_rel = S._archived_record_rel(p, task_id) + "/task.json"
-        persisted = json.loads(p.git("show", f"HEAD:{record_rel}").stdout)
-        self.assertNotIn("commit_failure", persisted)
-        self.assertIn("record_violation", persisted)
-        self.assertIn("README.md", persisted["record_violation"]["extra"])
-        # 坏记录提交 + 违规事实提交：违规事实必须跨重入/克隆可核对。
-        self.assertEqual(len(p.git("rev-list", f"{head_before}..HEAD").stdout.splitlines()), 2)
+        self.assertNotEqual(p.git("rev-parse", f"HEAD:{record_rel}", check_ok=False).returncode, 0,
+                            "记录组提交被拒后不得已在 HEAD")
+        # 工作树保留 hook 的改写（README 的未授权改动仍在工作树），用户索引未被改写。
+        self.assertIn("unauthorized hook change", readme.read_text(encoding="utf-8"))
+        self.assertEqual(p.git("show", ":README.md").stdout,
+                         p.git("show", f"{head_before}:README.md").stdout)
 
 
 class _StopCtx:

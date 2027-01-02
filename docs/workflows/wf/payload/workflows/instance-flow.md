@@ -99,7 +99,11 @@
   固定快照时才进有效组，被独立修改只作 `definition_source_drifted` 事实、不静默提交。`run finish --draft`
   只读给出 `facts.records` 与 `decision_draft`（结构化对象已预填）；缺件/未授权/提交失败停在
   `persist_pending` 并按 `facts` 的缺口分类（`missing_files`/`content_problems`/`index_conflicts`/`uncovered`）
-  续做，返回 `WF_PERSISTENCE_FAILED` 时透出错误，不以 pass 收口。异常终止用 `run terminate --plan`（空计划合法）。
+  续做，返回 `WF_PERSISTENCE_FAILED` 时透出错误，不以 pass 收口。**成功信号（A2）**：首次 `run finish`、`persist_pending` 续做与首次 `run terminate` 共用同一完成判据，
+  只有 `persisted=true` 且无子记录缺口、无违规（终止另含步骤后置齐全）才返回 `WF_OK`；`persisted=false` 按既有缺口码返回 `WF_PERSISTENCE_FAILED` /
+  `WF_COMMIT_NOT_AUTHORIZED` / `WF_ACTION_INCOMPLETE` / `WF_HISTORY_UNRESOLVED`（tier 非 pass、退出码非 0），
+  facts 保留 `persisted`、`missing_records`、`children` 与可执行 `next`/`exits`；首次与 `persist_pending` 重入同口径，
+  不重复提交、不覆盖用户索引。异常终止用 `run terminate --plan`（空计划合法）。
 - 记录组内容身份：`persisted=false` 时先看 `facts` 的哪一类缺口——`missing_files`（缺件）、
   `content_problems`（固定快照/定义源/必需产物**与记录摘要不符**，或成员没有记录过身份）、
   `index_conflicts`（这些路径上你自己有独立暂存）、`uncovered`（内容对但没被授权）。前三类
@@ -121,7 +125,7 @@
 
 - 时点：返工动作结束
 - enforcement: `wflib/tasks.py::cmd_task_rework`（已交付）
-- 动作：只新建 `rework_of` 子任务；不自动改原任务前置/挂起/暂停/实例映射/游标。需要暂停时显式 `--pause`（实例任务用 `run pause`）。重复调用复用已有活动子任务。
+- 动作：只新建 `rework_of` 子任务；不自动改原任务前置/挂起/暂停/实例映射/游标。需要暂停时显式 `--pause`（实例任务用 `run pause`）。重复调用复用已有活动子任务。暂停提示按最终 `task.paused` 事实给出（本次刚暂停 / 原本已暂停 / 未暂停），不得把已暂停说成未暂停。
 - 出口：对象已归档 → `WF_BINDING_MISMATCH`；决定不绑定当前任务 → `WF_RECORD_INVALID`。
 
 ### control.task.replace [record · repeatable]

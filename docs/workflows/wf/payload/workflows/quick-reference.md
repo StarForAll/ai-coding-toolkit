@@ -73,4 +73,4 @@
 - **实例（definition / run）**：`run create` / `run advance` / `run finish` / `run terminate` 与定义校验见 `instance-flow.md` 与 `wf help run`。
 
 > 草稿落点：框架自产草稿统一放 `.wf/.runtime/drafts/<task-id>/`（按对象隔离、不入库、不进报告面；以 `--out` 回显的 `facts.path` 为准）；`--review-notes` 可直接用裸文件名或 `--review-notes-draft --out` 回显的 `facts.path` 读取。
-> **路径解析**：`--out` 写到哪由回显 `facts.path` 给出；**裸文件名统一落草稿区**，带目录的相对路径按 cwd（`.wf/` 前缀按项目根）。读入同样：任务上下文的裸文件名先草稿区、再任务目录、再 cwd；带目录按 cwd；实例/定义命令无任务目录，裸文件名按 cwd。**落在 `.wf/tasks/<非当前任务目录>` 的目标直接 `WF_PATH_INVALID`**——别自己拼目录名，用 `--out` 回显。完整规则只在 `session-flow` 的「草稿/输入的路径解析」一节。
+> **路径解析**：`--out` 写到哪由回显 `facts.path` 给出；**裸文件名统一落草稿区**，带目录的相对路径按 cwd（`.wf/` 前缀按项目根）。读入同样：任务上下文的裸文件名先草稿区、再 cwd（任务目录内的文件写显式路径或绝对路径）；带目录按 cwd；实例/定义命令无草稿区，裸文件名按 cwd。**落在 `.wf/tasks/<非当前任务目录>` 的目标直接 `WF_PATH_INVALID`**——别自己拼目录名，用 `--out` 回显。完整规则只在 `session-flow` 的「草稿/输入的路径解析」一节。
